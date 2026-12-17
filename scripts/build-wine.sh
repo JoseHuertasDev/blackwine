@@ -1,0 +1,76 @@
+#!/bin/zsh
+# Configure, build, install, and ad-hoc sign Wine 12.0-rc1 native ARM64 + ARM64EC + WoW64.
+# Usage: zsh scripts/build-wine.sh [configure|build|install|sign|all]
+set -euo pipefail
+source "${0:A:h}/env.sh"
+
+SRC="$BW_SRC/wine"
+INST="$BW_RUNTIME"
+STEP="${1:-all}"
+
+if [[ ! -f "$SRC/configure" ]]; then
+  echo "error: Wine source not found at $SRC" >&2
+  exit 1
+fi
+
+if [[ "$STEP" == "configure" || "$STEP" == "all" ]]; then
+  echo "==> Configuring Wine 12 ARM64/ARM64EC/i386..."
+  (
+    cd "$SRC"
+    ./configure \
+      --prefix="$INST" \
+      --enable-archs=arm64ec,aarch64,i386 \
+      --with-mingw=llvm-mingw \
+      --with-opengl \
+      --with-gnutls \
+      --with-coreaudio \
+      --with-freetype \
+      --with-gettext \
+      --with-pthread \
+      --with-sdl \
+      --without-x \
+      --without-wayland \
+      --without-gstreamer \
+      --without-ffmpeg \
+      --without-oss \
+      --without-alsa \
+      --without-pulse \
+      --without-udev \
+      --without-v4l2 \
+      --without-sane \
+      --without-pcsclite \
+      --without-krb5 \
+      --without-pcap \
+      --without-usb \
+      --without-netapi \
+      --without-dbus \
+      --without-cups \
+      --without-capi \
+      --without-gphoto \
+      2>&1 | tee "$BW_LOGS/wine-configure.log"
+  ) || {
+    echo "configure failed; check $BW_LOGS/wine-configure.log" >&2
+    exit 1
+  }
+fi
+
+if [[ "$STEP" == "build" || "$STEP" == "all" ]]; then
+  echo "==> Building Wine (-j$JOBS)..."
+  make -C "$SRC" -j"$JOBS" > "$BW_LOGS/wine-make.log" 2>&1
+  echo "==> Wine build finished."
+fi
+
+if [[ "$STEP" == "install" || "$STEP" == "all" ]]; then
+  echo "==> Installing Wine into $INST..."
+  make -C "$SRC" -j"$JOBS" install > "$BW_LOGS/wine-install.log" 2>&1
+  echo "==> Wine install finished."
+  # Wine's `make install` overwrites d3d12/d3d12core/dxgi/d3d11/d3d10core with stock Wine stubs.
+  # Re-apply staged Mullion/DXMT binaries automatically when present so DX10-12 stays intact.
+  if [[ -f "$BW_BUILD/dxmt-stage/aarch64-windows/d3d12core.dll" ]]; then
+    zsh "${0:A:h}/build-dx12.sh" install
+  fi
+fi
+
+if [[ "$STEP" == "sign" || "$STEP" == "all" ]]; then
+  zsh "${0:A:h}/sign-local-loader.sh"
+fi

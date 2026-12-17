@@ -1,0 +1,9 @@
+/scratch/
+/build/
+.DS_Store
+*.dSYM/
+__pycache__/
+.claude/settings.local.json
+
+# SwiftPM build outputs
+app/.build/

@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import Foundation
+
+public enum HostArchitecture: String, Codable, Sendable, CaseIterable {
+    case arm64
+    case x86_64
+}
+
+public enum RuntimeSource: String, Codable, Sendable {
+    case environment
+    case bundled
+    case devHome
+    case custom
+
+    public var displayName: String {
+        switch self {
+        case .environment: return "BLACKWINE_RUNTIME"
+        case .bundled: return "Embebido en blackwine.app"
+        case .devHome: return "Local (~/.blackwine/runtime)"
+        case .custom: return "Personalizado"
+        }
+    }
+}
+
+public enum EntitlementProbeResult: Equatable, Sendable {
+    case ok(wineVersion: String)
+    case blockedByAMFI(exitSignal: Int32)
+    case failed(String)
+
+    public var isOK: Bool {
+        if case .ok = self { return true }
+        return false
+    }
+
+    public var summary: String {
+        switch self {
+        case .ok(let version):
+            return "Activo (Wine \(version), ARM64 nativo)"
+        case .blockedByAMFI(let sig):
+            return "Bloqueado por macOS (señal \(sig)). En desarrollo local requiere `csrutil enable --without debug` o firma ad-hoc con `scripts/sign-local-loader.sh`."
+        case .failed(let msg):
+            return "Error al sondear el loader: \(msg)"
+        }
+    }
+}
+
+/// Native ARM64 Wine 12 + FEX + DXMT Metal 4 runtime on disk.
+public struct WineRuntime: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { wineBinary.path }
+    public var source: RuntimeSource
+    public var root: URL
+    public var wineBinary: URL
+    public var version: String?
+    public var architectures: [HostArchitecture]
+    public var hasFEXArm64EC: Bool
+    public var hasFEXWoW64: Bool
+    public var hasFEXOfflineCompiler: Bool
+    public var hasDXMT: Bool
+    public var hasDXMTD3D12: Bool
+    public var hasMetal4: Bool
+    public var hasWineMetalGL: Bool
+    public var hasMSync: Bool
+    public var hasGnuTLS: Bool
+    public var hasFidelityFXStandIn: Bool
+    public var hasStreamlineStandIn: Bool
+    public var hasWineMono: Bool
+    public var hasWineGecko: Bool
+
+    public init(
+        source: RuntimeSource,
+        root: URL,
+        wineBinary: URL,
+        version: String? = nil,
+        architectures: [HostArchitecture] = [],
+        hasFEXArm64EC: Bool = false,
+        hasFEXWoW64: Bool = false,
+        hasFEXOfflineCompiler: Bool = false,
+        hasDXMT: Bool = false,
+        hasDXMTD3D12: Bool = false,
+        hasMetal4: Bool = false,
+        hasWineMetalGL: Bool = false,
+        hasMSync: Bool = false,
+        hasGnuTLS: Bool = false,
+        hasFidelityFXStandIn: Bool = false,
+        hasStreamlineStandIn: Bool = false,
+        hasWineMono: Bool = false,
+        hasWineGecko: Bool = false
+    ) {
+        self.source = source
+        self.root = root
+        self.wineBinary = wineBinary
+        self.version = version
+        self.architectures = architectures
+        self.hasFEXArm64EC = hasFEXArm64EC
+        self.hasFEXWoW64 = hasFEXWoW64
+        self.hasFEXOfflineCompiler = hasFEXOfflineCompiler
+        self.hasDXMT = hasDXMT
+        self.hasDXMTD3D12 = hasDXMTD3D12
+        self.hasMetal4 = hasMetal4
+        self.hasWineMetalGL = hasWineMetalGL
+        self.hasMSync = hasMSync
+        self.hasGnuTLS = hasGnuTLS
+        self.hasFidelityFXStandIn = hasFidelityFXStandIn
+        self.hasStreamlineStandIn = hasStreamlineStandIn
+        self.hasWineMono = hasWineMono
+        self.hasWineGecko = hasWineGecko
+    }
+
+    public var isNativeArm64: Bool { architectures.contains(.arm64) }
+    public var hasFEX: Bool { hasFEXArm64EC }
+    public var wineserver: URL { wineBinary.deletingLastPathComponent().appendingPathComponent("wineserver") }
+    public var aarch64UnixDir: URL { root.appendingPathComponent("lib/wine/aarch64-unix") }
+    public var aarch64WindowsDir: URL { root.appendingPathComponent("lib/wine/aarch64-windows") }
+    public var i386WindowsDir: URL { root.appendingPathComponent("lib/wine/i386-windows") }
+
+    public var displayName: String {
+        let ver = version.map { "Wine \($0)" } ?? "Wine 12 ARM64"
+        return "blackwine Runtime · \(ver)"
+    }
+}
+
+/// An isolated Windows container (Wine prefix) managed invisibly for the user.
+public struct WinePrefix: Codable, Identifiable, Hashable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var path: URL
+    public var runtimeID: String?
+    public var createdAt: Date
+
+    public init(id: UUID = UUID(), name: String, path: URL, runtimeID: String? = nil, createdAt: Date = Date()) {
+        self.id = id
+        self.name = name
+        self.path = path
+        self.runtimeID = runtimeID
+        self.createdAt = createdAt
+    }
+
+    public var driveC: URL { path.appendingPathComponent("drive_c") }
+    public var system32: URL { driveC.appendingPathComponent("windows/system32") }
+
+    public func isInitialized(fileManager: FileManager = .default) -> Bool {
+        fileManager.fileExists(atPath: path.appendingPathComponent("system.reg").path)
+    }
+
+    public func hasWineMonoSupport(fileManager: FileManager = .default) -> Bool {
+        fileManager.fileExists(atPath: driveC.appendingPathComponent("windows/Microsoft.NET/Framework/v4.0.30319/mscorlib.dll").path)
+    }
+
+    /// Returns `true` when the prefix is initialized and the runtime's `wine.inf` timestamp
+    /// differs from `.update-timestamp`, so Wine would otherwise run `wineboot --init` implicitly
+    /// on the next app launch.
+    public func needsRuntimeUpdate(for runtime: WineRuntime, fileManager: FileManager = .default) -> Bool {
+        guard isInitialized(fileManager: fileManager) else { return false }
+        let wineInf = runtime.root.appendingPathComponent("share/wine/wine.inf")
+        guard let attrs = try? fileManager.attributesOfItem(atPath: wineInf.path),
+              let modDate = attrs[.modificationDate] as? Date else {
+            return false
+        }
+        let stampURL = path.appendingPathComponent(".update-timestamp")
+        guard let raw = try? String(contentsOf: stampURL, encoding: .utf8) else {
+            return true
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("disable") {
+            return false
+        }
+        guard let recorded = UInt64(trimmed) else {
+            return true
+        }
+        return UInt64(modDate.timeIntervalSince1970) != recorded
+    }
+
+    @discardableResult
+    public func waitUntilInitialized(timeout: TimeInterval = 40, fileManager: FileManager = .default) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !isInitialized(fileManager: fileManager) {
+            if Date() >= deadline { return false }
+            Thread.sleep(forTimeInterval: 0.25)
+        }
+        return true
+    }
+}

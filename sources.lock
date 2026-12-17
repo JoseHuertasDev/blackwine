@@ -1,0 +1,50 @@
+# Pinned external component sources & toolchains for blackwine clean-room builds.
+# Every fork branch below carries atomic, PR-ready commits on top of upstream.
+# Update commits here whenever rebasing or advancing integration branches.
+
+# Wine 12+ ARM64 / ARM64EC / WoW64 (LGPL-2.1-or-later)
+WINE_FORK_HTTPS="https://github.com/JoseHuertasDev/MetalSharp-Wine.git"
+WINE_FORK_SSH="git@github.com:JoseHuertasDev/MetalSharp-Wine.git"
+WINE_UPSTREAM="https://github.com/metalsharp/MetalSharp-Wine.git"
+WINE_BRANCH="blackwine/wine"
+WINE_COMMIT="5fdffe4e4e372312dcf1b61be30d0288c73ed44a"
+
+# FEX ARM64EC / WoW64 x86/x64 translator (MIT)
+FEX_FORK_HTTPS="https://github.com/JoseHuertasDev/MetalSharp-Wine.git"
+FEX_FORK_SSH="git@github.com:JoseHuertasDev/MetalSharp-Wine.git"
+FEX_UPSTREAM="https://github.com/metalsharp/MetalSharp-Wine.git"
+FEX_BRANCH="blackwine/fex"
+FEX_COMMIT="3ffbbf54bab36785eb6ead426290240fa16765ab"
+
+# Mullion / DXMT DirectX 10/11/12 -> Metal 4/3.2 engine (LGPL-2.1-or-later)
+MULLION_FORK_HTTPS="https://github.com/JoseHuertasDev/mullion.git"
+MULLION_FORK_SSH="git@github.com:JoseHuertasDev/mullion.git"
+MULLION_UPSTREAM="https://github.com/dttdrv/mullion.git"
+MULLION_BRANCH="blackwine"
+MULLION_COMMIT="0d3a242c773c965f6eecf4ce82f04c489fcb88f8"
+
+# Alloy Frame Generation helper sources (GPL-3.0, unmodified upstream tag)
+ALLOY_FORK_HTTPS="https://github.com/FlakeIdea/alloy.git"
+ALLOY_FORK_SSH="https://github.com/FlakeIdea/alloy.git"
+ALLOY_UPSTREAM="https://github.com/FlakeIdea/alloy.git"
+ALLOY_BRANCH="v3.0.1"
+ALLOY_COMMIT="11e03603ba7fbb70abb9f5a10e6caeea8cfe9fec"
+
+# Cross-compilation & shader-compiler toolchains
+LLVM_MINGW_VERSION="20261020"
+LLVM_MINGW_DIR="llvm-mingw-20261020-ucrt-macos-universal"
+LLVM_MINGW_URL="https://github.com/mstorsjo/llvm-mingw/releases/download/20261020/llvm-mingw-20261020-ucrt-macos-universal.tar.xz"
+
+LLVM15_TAG="llvmorg-15.0.7"
+LLVM15_REPO="https://github.com/llvm/llvm-project.git"
+
+# Open-source Wine Mono (.NET Framework / CLR runtime, LGPL/MIT/BSD)
+# Wine 11.x dev builds request WINE_MONO_VERSION=11.3.99 (an unreleased dev bump);
+# 11.3.0 is the matching published upstream release and is symlinked as 11.3.99.
+# Use the arm64 tarball because Wine ARM64/ARM64X mscoree.dll loads libmono-2.0-arm64.dll
+# for ARM64 processes (e.g. wineboot.exe) while still bundling libmono-2.0-x86_64.dll & x86.dll.
+WINE_MONO_VERSION="11.3.0"
+WINE_MONO_COMPAT_VERSION="11.3.99"
+WINE_MONO_ARCHIVE="wine-mono-11.3.0-arm64.tar.xz"
+WINE_MONO_URL="https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-arm64.tar.xz"
+WINE_MONO_SHA256="227cbeef943c71d9bbcbd9d00ea026decbc4ecfb758346f13d2a34a7fd8ecfcf"
