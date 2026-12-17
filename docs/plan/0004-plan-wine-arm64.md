@@ -22,7 +22,7 @@ Construir la mejor capa open source de compatibilidad Windows en Apple Silicon *
 - [x] Pinear forks públicos y fuentes en [`sources.lock`](../../sources.lock):
   - `wine` (`JoseHuertasDev/MetalSharp-Wine` rama `blackwine/wine` @ `5fdffe4e4e`)
   - `fex` (`JoseHuertasDev/MetalSharp-Wine` rama `blackwine/fex` @ `3ffbbf54ba`)
-  - `mullion` (`JoseHuertasDev/mullion` rama `blackwine` @ `4f27980aea`)
+  - `mullion` (`JoseHuertasDev/mullion` rama `blackwine` @ `0d3a242c77`)
   - `alloy` (`FlakeIdea/alloy` `v3.0.1` @ `11e03603ba`, para `libAlloyFrameGen*.dylib`)
 - [x] Crear [`scripts/bootstrap.sh`](../../scripts/bootstrap.sh) + scripts de build en `scripts/` y validar con `zsh scripts/bootstrap.sh --check`.
 
