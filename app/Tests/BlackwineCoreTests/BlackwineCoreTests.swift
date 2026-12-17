@@ -1168,4 +1168,41 @@ struct BlackwineCoreTests {
         let zeroCmd = try m4Backend.launchCommand(for: alloyZeroGame, prefix: prefix, runtime: runtime, logLevel: .standard)
         #expect(zeroCmd.environment["DYLD_INSERT_LIBRARIES"] == nil)
     }
+
+    @Test("syncCoreRuntimeDLLs refreshes stale FEX and Mullion DLLs in existing prefixes")
+    func syncCoreRuntimeDLLsRefreshesStaleFiles() throws {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("bw-sync-dlls-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let rtRoot = tmp.appendingPathComponent("runtime", isDirectory: true)
+        let winDir = rtRoot.appendingPathComponent("lib/wine/aarch64-windows", isDirectory: true)
+        let pfxRoot = tmp.appendingPathComponent("prefix", isDirectory: true)
+        let sys32 = pfxRoot.appendingPathComponent("drive_c/windows/system32", isDirectory: true)
+        try fm.createDirectory(at: winDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: sys32, withIntermediateDirectories: true)
+
+        let newFex = Data("NEW-FEX-BINARY".utf8)
+        let newD3d12 = Data("NEW-MULLION-D3D12CORE".utf8)
+        try newFex.write(to: winDir.appendingPathComponent("libarm64ecfex.dll"))
+        try newD3d12.write(to: winDir.appendingPathComponent("d3d12core.dll"))
+        try Data("OLD".utf8).write(to: sys32.appendingPathComponent("libarm64ecfex.dll"))
+
+        let runtime = WineRuntime(
+            source: .devHome,
+            root: rtRoot,
+            wineBinary: rtRoot.appendingPathComponent("bin/wine"),
+            architectures: [.arm64]
+        )
+        let prefix = WinePrefix(name: "test", path: pfxRoot, runtimeID: "test")
+
+        let first = WineBackend.syncCoreRuntimeDLLs(into: prefix, from: runtime)
+        #expect(first == 2)
+        #expect((try? Data(contentsOf: sys32.appendingPathComponent("libarm64ecfex.dll"))) == newFex)
+        #expect((try? Data(contentsOf: sys32.appendingPathComponent("d3d12core.dll"))) == newD3d12)
+
+        // Second pass should be a no-op when size and mtime match
+        let second = WineBackend.syncCoreRuntimeDLLs(into: prefix, from: runtime)
+        #expect(second == 0)
+    }
 }

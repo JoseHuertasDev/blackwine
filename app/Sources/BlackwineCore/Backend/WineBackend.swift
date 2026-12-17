@@ -325,6 +325,8 @@ public struct WineBackend: Sendable {
             didMutate = true
         }
 
+        Self.syncCoreRuntimeDLLs(into: prefix, from: runtime)
+
         if stopServicesAfterInit && didMutate {
             let stopInit = LaunchSession(command: stopPrefixCommand(prefix: prefix, runtime: runtime))
             try? stopInit.start()
@@ -467,6 +469,7 @@ public struct WineBackend: Sendable {
             throw BlackwineError.runtimeUnavailable("No se encontró \(runtime.wineBinary.path).")
         }
         guard prefix.isInitialized() else { throw BlackwineError.prefixNotInitialized(name: prefix.name) }
+        Self.syncCoreRuntimeDLLs(into: prefix, from: runtime)
 
         let exe = app.executableURL
         guard FileManager.default.fileExists(atPath: exe.path) else {
@@ -621,6 +624,54 @@ public struct WineBackend: Sendable {
     ) -> Int? {
         _ = (physicalMemoryBytes, profile)
         return nil
+    }
+
+    /// Syncs core FEX and Mullion/DXMT PE DLLs from the active runtime into an existing prefix's
+    /// `drive_c/windows/system32` when missing, different size, or newer — so runtime updates
+    /// (like FEX or Mullion fixes) take effect immediately without a full `wineboot --init`.
+    @discardableResult
+    public static func syncCoreRuntimeDLLs(
+        into prefix: WinePrefix,
+        from runtime: WineRuntime,
+        fileManager: FileManager = .default
+    ) -> Int {
+        let system32 = prefix.system32
+        guard fileManager.fileExists(atPath: system32.path) else { return 0 }
+        let coreDLLs = [
+            "libarm64ecfex.dll",
+            "libwow64fex.dll",
+            "d3d12core.dll",
+            "d3d12.dll",
+            "d3d11.dll",
+            "d3d10core.dll",
+            "dxgi.dll",
+            "amd_fidelityfx_dx12.dll",
+            "nvapi64.dll",
+        ]
+        var updated = 0
+        for name in coreDLLs {
+            let src = runtime.aarch64WindowsDir.appendingPathComponent(name)
+            guard let srcAttrs = try? fileManager.attributesOfItem(atPath: src.path),
+                  let srcSize = srcAttrs[.size] as? NSNumber,
+                  let srcMtime = srcAttrs[.modificationDate] as? Date else { continue }
+            let dst = system32.appendingPathComponent(name)
+            if let dstAttrs = try? fileManager.attributesOfItem(atPath: dst.path),
+               let dstSize = dstAttrs[.size] as? NSNumber,
+               let dstMtime = dstAttrs[.modificationDate] as? Date,
+               dstSize == srcSize,
+               abs(dstMtime.timeIntervalSince(srcMtime)) < 1.0 {
+                continue
+            }
+            let tmp = system32.appendingPathComponent(".\(name).\(UUID().uuidString).tmp")
+            do {
+                try fileManager.copyItem(at: src, to: tmp)
+                _ = try fileManager.replaceItemAt(dst, withItemAt: tmp)
+                updated += 1
+            } catch {
+                try? fileManager.removeItem(at: tmp)
+            }
+        }
+        return updated
     }
 
     public static func mergeDLLOverrides(_ existing: String?, adding entry: String) -> String {
