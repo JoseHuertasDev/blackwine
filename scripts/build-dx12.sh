@@ -12,7 +12,7 @@ STAGE="$BW_BUILD/dxmt-stage"
 B_ARM64="$BW_BUILD/dxmt-arm64ec"
 B_I386="$BW_BUILD/dxmt-i386"
 STEP="${1:-all}"
-shift || true
+(( $# > 0 )) && shift
 PREFIXES=("$@")
 
 if [[ ! -f "$SRC/meson.build" ]]; then
@@ -78,7 +78,27 @@ build_i386() {
   run_meson_build i386 "$B_I386" "$SRC/build-win32.txt" -Denable_d3d12=false
 }
 
+refresh_stage_if_newer() {
+  # If a direct `ninja -C $B_ARM64` or `ninja -C $B_I386` produced newer binaries than `$STAGE`,
+  # re-run `meson install` automatically so `build-wine.sh install` never restores stale DLLs.
+  if [[ -f "$B_ARM64/build.ninja" ]]; then
+    if [[ ! -f "$STAGE/aarch64-windows/d3d12core.dll" ]] || \
+       [[ -n "$(find "$B_ARM64/src" -maxdepth 3 \( -name '*.dll' -o -name 'winemetal.so' \) -newer "$STAGE/aarch64-windows/d3d12core.dll" 2>/dev/null | head -n 1)" ]]; then
+      echo "==> Refreshing stale dxmt-stage from $B_ARM64..."
+      meson install -C "$B_ARM64" --no-rebuild > "$BW_LOGS/dx12-arm64ec-install.log" 2>&1
+    fi
+  fi
+  if [[ -f "$B_I386/build.ninja" ]]; then
+    if [[ ! -f "$STAGE/i386-windows/d3d11.dll" ]] || \
+       [[ -n "$(find "$B_I386/src" -maxdepth 3 -name '*.dll' -newer "$STAGE/i386-windows/d3d11.dll" 2>/dev/null | head -n 1)" ]]; then
+      echo "==> Refreshing stale dxmt-stage from $B_I386..."
+      meson install -C "$B_I386" --no-rebuild > "$BW_LOGS/dx12-i386-install.log" 2>&1
+    fi
+  fi
+}
+
 install_runtime() {
+  refresh_stage_if_newer
   echo "==> Installing DX10/11/12 binaries into $BW_RUNTIME/lib/wine/..."
   mkdir -p \
     "$BW_RUNTIME/lib/wine/aarch64-windows" \
