@@ -1054,4 +1054,93 @@ struct BlackwineCoreTests {
         #expect(cmd.arguments == ["-k9"])
         #expect(cmd.environment["WINEPREFIX"] == prefix.path.path)
     }
+
+    @Test("AppleSiliconGeneration classifies M1/M2/M3 vs M4+ accurately")
+    func appleSiliconGenerationDetection() {
+        #expect(AppleSiliconGeneration.detect(brandString: "Apple M1") == .m1)
+        #expect(AppleSiliconGeneration.detect(brandString: "Apple M1 Max") == .m1)
+        #expect(AppleSiliconGeneration.detect(brandString: "Apple M2 Pro") == .m2)
+        #expect(AppleSiliconGeneration.detect(brandString: "Apple M3 Ultra") == .m3)
+        #expect(AppleSiliconGeneration.detect(brandString: "Apple M4") == .m4OrNewer)
+        #expect(AppleSiliconGeneration.detect(brandString: "Apple M5 Max") == .m4OrNewer)
+        #expect(AppleSiliconGeneration.detect(brandString: "Intel(R) Core(TM) i9") == .unknown)
+
+        #expect(AppleSiliconGeneration.m1.usesPreM4Tuning == true)
+        #expect(AppleSiliconGeneration.m2.usesPreM4Tuning == true)
+        #expect(AppleSiliconGeneration.m3.usesPreM4Tuning == true)
+        #expect(AppleSiliconGeneration.m4OrNewer.usesPreM4Tuning == false)
+    }
+
+    @Test("WineBackend applies M1/M2/M3 defaults, MetalFX FSR 3.1 builtin override, and Alloy FrameGen")
+    func preM4DefaultsAndAlloyFrameGen() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("bw-m1-\(UUID().uuidString)", isDirectory: true)
+        let prefixDir = tmp.appendingPathComponent("prefix", isDirectory: true)
+        let gameDir = tmp.appendingPathComponent("game", isDirectory: true)
+        let rtRoot = tmp.appendingPathComponent("runtime", isDirectory: true)
+        let rtBin = rtRoot.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: prefixDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rtBin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let wineBin = rtBin.appendingPathComponent("wine")
+        try Data("#!/bin/sh\n".utf8).write(to: wineBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wineBin.path)
+        try FileManager.default.createDirectory(at: prefixDir.appendingPathComponent("drive_c"), withIntermediateDirectories: true)
+        try Data("WINE REGISTRY Version 2\n".utf8).write(to: prefixDir.appendingPathComponent("system.reg"))
+
+        let targetExe = gameDir.appendingPathComponent("Spider-Man.exe")
+        var pe = Data(repeating: 0, count: 0x200)
+        pe[0] = 0x4D; pe[1] = 0x5A // MZ
+        pe[0x3C] = 0x80 // e_lfanew = 0x80
+        pe[0x80] = 0x50; pe[0x81] = 0x45; pe[0x82] = 0x00; pe[0x83] = 0x00 // PE\0\0
+        pe[0x84] = 0x64; pe[0x85] = 0x86 // IMAGE_FILE_MACHINE_AMD64
+        pe[0x94] = 0xF0; pe[0x95] = 0x00 // SizeOfOptionalHeader = 240
+        pe[0x98] = 0x0B; pe[0x99] = 0x02 // PE32+ magic 0x020B
+        try pe.write(to: targetExe)
+
+        let runtime = WineRuntime(
+            source: .custom,
+            root: rtRoot,
+            wineBinary: rtRoot.appendingPathComponent("bin/wine"),
+            version: "12.0",
+            architectures: [.arm64],
+            hasDXMT: true,
+            hasDXMTD3D12: true,
+            hasMetal4: true,
+            hasFidelityFXStandIn: true,
+            hasAlloyFrameGen: true
+        )
+        let prefix = WinePrefix(name: "Test", path: prefixDir)
+        let app = WindowsApp(
+            name: "Spider Man",
+            kind: .game,
+            folder: gameDir,
+            executableRelativePath: "Spider-Man.exe",
+            prefixID: prefix.id,
+            graphics: GraphicsSettings(profile: .maximum, preferMetal4: true, frameGeneration: true)
+        )
+
+        for gen in [AppleSiliconGeneration.m1, .m2, .m3] {
+            let backend = WineBackend(hostSilicon: gen)
+            let cmd = try backend.launchCommand(for: app, prefix: prefix, runtime: runtime, logLevel: .standard)
+            #expect(cmd.environment["DXMT_ENABLE_METAL4"] == "0")
+            #expect(cmd.environment["MULLION_D3D12_METAL4"] == "0")
+            #expect(cmd.environment["MULLION_D3D12_RAYTRACING"] == "0")
+            #expect(cmd.environment["MULLION_AIRCONV_SKIP"] == "anisotropic-gradients,cbuffer-bounds,hoist-loads")
+            #expect(cmd.environment["DXMT_TEMP_O2"] == "2")
+            #expect(cmd.environment["WINEDLLOVERRIDES"]?.contains("amd_fidelityfx_dx12=b") == true)
+            #expect(cmd.environment["ALLOY_FRAMEGEN"] == "1")
+            #expect(cmd.environment["DYLD_INSERT_LIBRARIES"] == runtime.alloyFrameGenDylib.path)
+        }
+
+        let m4Backend = WineBackend(hostSilicon: .m4OrNewer)
+        let m4Cmd = try m4Backend.launchCommand(for: app, prefix: prefix, runtime: runtime, logLevel: .standard)
+        #expect(m4Cmd.environment["DXMT_ENABLE_METAL4"] == "1")
+        #expect(m4Cmd.environment["MULLION_D3D12_METAL4"] == "1")
+        #expect(m4Cmd.environment["MULLION_AIRCONV_SKIP"] == nil)
+        #expect(m4Cmd.environment["DXMT_TEMP_O2"] == nil)
+        #expect(m4Cmd.environment["WINEDLLOVERRIDES"]?.contains("amd_fidelityfx_dx12=b") == true)
+        #expect(m4Cmd.environment["ALLOY_FRAMEGEN"] == "1")
+    }
 }

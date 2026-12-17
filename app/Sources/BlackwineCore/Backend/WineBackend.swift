@@ -34,15 +34,18 @@ public struct WineBackend: Sendable {
     public var customRuntimeRoot: URL?
     public var fexCacheDirectory: URL
     public var enableFEXAOT: Bool
+    public var hostSilicon: AppleSiliconGeneration
 
     public init(
         customRuntimeRoot: URL? = nil,
         fexCacheDirectory: URL = FEXAOTService.defaultCacheDirectory,
-        enableFEXAOT: Bool = true
+        enableFEXAOT: Bool = true,
+        hostSilicon: AppleSiliconGeneration = .current
     ) {
         self.customRuntimeRoot = customRuntimeRoot
         self.fexCacheDirectory = fexCacheDirectory
         self.enableFEXAOT = enableFEXAOT
+        self.hostSilicon = hostSilicon
     }
 
     // MARK: - Runtime Discovery (BLACKWINE_RUNTIME → Bundle Resources → ~/.blackwine/runtime)
@@ -132,6 +135,9 @@ public struct WineBackend: Sendable {
         let hasWineGecko = Self.hasWineGeckoBundle(in: root)
         let ffxData = (try? Data(contentsOf: winDir.appendingPathComponent("amd_fidelityfx_dx12.dll"), options: .alwaysMapped)) ?? Data()
         let slData = (try? Data(contentsOf: winDir.appendingPathComponent("sl.interposer.dll"), options: .alwaysMapped)) ?? Data()
+        let frameGenDir = root.appendingPathComponent("lib/frame-gen")
+        let hasAlloyFrameGen = fm.fileExists(atPath: frameGenDir.appendingPathComponent("libAlloyFrameGen.dylib").path)
+            && fm.fileExists(atPath: frameGenDir.appendingPathComponent("libAlloyFrameGenCore.dylib").path)
 
         let version: String?
         if probeVersion, case .ok(let v) = Self.probeLoaderEntitlements(binary) {
@@ -157,6 +163,7 @@ public struct WineBackend: Sendable {
             hasGnuTLS: hasGnuTLS,
             hasFidelityFXStandIn: hasDXMTD3D12 && !ffxData.isEmpty,
             hasStreamlineStandIn: hasDXMTD3D12 && !slData.isEmpty,
+            hasAlloyFrameGen: hasAlloyFrameGen,
             hasWineMono: hasWineMono,
             hasWineGecko: hasWineGecko
         )
@@ -487,17 +494,42 @@ public struct WineBackend: Sendable {
 
         if runtime.hasDXMT {
             env["MULLION_LOG_LEVEL"] = logLevel.mullionLogLevel
+            let preM4 = hostSilicon.usesPreM4Tuning
             if runtime.hasMetal4 {
-                let useMetal4 = app.graphics.preferMetal4 && app.graphics.profile != .powerSaver
+                let useMetal4 = !preM4 && app.graphics.preferMetal4 && app.graphics.profile != .powerSaver
                 env["DXMT_ENABLE_METAL4"] = useMetal4 ? "1" : "0"
                 env["MULLION_D3D12_METAL4"] = useMetal4 ? "1" : "0"
-                if useMetal4 { notes.append("DXMT Metal 4 activo") }
+                if useMetal4 {
+                    notes.append("DXMT Metal 4 activo")
+                } else if preM4 {
+                    notes.append("DXMT Metal 3 optimizado para \(hostSilicon.displayName)")
+                }
+            }
+            if preM4 {
+                env["MULLION_D3D12_RAYTRACING"] = "0"
+                env["MULLION_AIRCONV_SKIP"] = "anisotropic-gradients,cbuffer-bounds,hoist-loads"
+                env["DXMT_TEMP_O2"] = "2"
+            }
+            if runtime.hasFidelityFXStandIn {
+                env["WINEDLLOVERRIDES"] = Self.mergeDLLOverrides(env["WINEDLLOVERRIDES"], adding: "amd_fidelityfx_dx12=b")
+                notes.append("FSR 3.1 → MetalFX Temporal activo")
             }
             if app.graphics.metalFXUpscaling {
                 env["MULLION_METALFX_SPATIAL_SWAPCHAIN"] = "1"
             }
-            if app.graphics.frameGeneration && runtime.hasFidelityFXStandIn {
-                env["MULLION_CONFIG"] = "d3d12.enableFrameGeneration=True"
+            if app.graphics.frameGeneration {
+                if runtime.hasAlloyFrameGen {
+                    let fgPath = runtime.alloyFrameGenDylib.path
+                    if let existing = env["DYLD_INSERT_LIBRARIES"], !existing.isEmpty {
+                        env["DYLD_INSERT_LIBRARIES"] = "\(existing):\(fgPath)"
+                    } else {
+                        env["DYLD_INSERT_LIBRARIES"] = fgPath
+                    }
+                    env["ALLOY_FRAMEGEN"] = "1"
+                    notes.append("Frame Generation activo (Alloy Metal)")
+                } else if runtime.hasFidelityFXStandIn {
+                    env["MULLION_CONFIG"] = "d3d12.enableFrameGeneration=True"
+                }
             }
             if runtime.hasDXMTD3D12, let keepMB = Self.recommendedKeepMemoryMB(profile: app.graphics.profile) {
                 env["BLACKWINE_KEEP_MEMORY_MB"] = String(keepMB)
@@ -521,8 +553,15 @@ public struct WineBackend: Sendable {
         }
 
         for (k, v) in app.environment {
-            if k == "WINEDLLOVERRIDES", !runtime.hasWineGecko, !v.lowercased().contains("mshtml") {
-                env[k] = v.isEmpty ? "mshtml=" : "\(v);mshtml="
+            if k == "WINEDLLOVERRIDES" {
+                var merged = v
+                if !runtime.hasWineGecko, !merged.lowercased().contains("mshtml") {
+                    merged = Self.mergeDLLOverrides(merged, adding: "mshtml=")
+                }
+                if runtime.hasFidelityFXStandIn, !merged.lowercased().contains("amd_fidelityfx_dx12") {
+                    merged = Self.mergeDLLOverrides(merged, adding: "amd_fidelityfx_dx12=b")
+                }
+                env[k] = merged
             } else {
                 env[k] = v
             }
@@ -577,6 +616,11 @@ public struct WineBackend: Sendable {
     ) -> Int? {
         _ = (physicalMemoryBytes, profile)
         return nil
+    }
+
+    public static func mergeDLLOverrides(_ existing: String?, adding entry: String) -> String {
+        guard let existing, !existing.isEmpty else { return entry }
+        return "\(existing);\(entry)"
     }
 
     public static func windowsPath(for url: URL) -> String {

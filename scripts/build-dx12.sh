@@ -113,13 +113,109 @@ install_runtime() {
 build_framegen() {
   # Separate GPL-3.0 dylibs (Alloy Frame Generation for DX10-12 via DYLD_INSERT_LIBRARIES).
   local fg_src="$BW_SRC/alloy/helpers/frame-gen"
+  local fg_stage="$BW_BUILD/frame-gen"
   local fg_out="$BW_RUNTIME/lib/frame-gen"
   if [[ ! -f "$fg_src/AlloyFrameGen.m" || ! -f "$fg_src/AlloyFrameGenCore.m" ]]; then
     echo "error: Alloy frame-gen sources not found at $fg_src" >&2
     exit 1
   fi
   echo "==> Building generic Metal Frame Generation (arm64, GPL-3.0)..."
-  mkdir -p "$fg_out"
+  mkdir -p "$fg_stage" "$fg_out"
+  cp -f "$fg_src/AlloyFrameGenCore.m" "$fg_stage/AlloyFrameGenCore.m"
+  # macOS 27 Metal compiler rejects C++ lambda expressions in MSL shaders (`auto flush`/`auto add`).
+  # Rewrite them into equivalent MSL macros in the staged build copy so upstream alloy stays unmodified.
+  python3 - "$fg_stage/AlloyFrameGenCore.m" <<'PY'
+import sys
+path = sys.argv[1]
+src = open(path, "r", encoding="utf-8").read()
+old = (
+    '"  float2 batch[8];\\n"\n'
+    '"  int n = 0;\\n"\n'
+    '"  auto flush = [&]() {\\n"\n'
+    '"    for (int i = 0; i < 8; i++) {\\n"\n'
+    '"      float d = i < n ? abs(va - float(b.sample(lin, (qc + batch[i]) * invB).r)) : 0.0;\\n"\n'
+    '"      float s = simd_sum(d);\\n"\n'
+    '"      if (lane == 0) partial[simd][i] = s;\\n"\n'
+    '"    }\\n"\n'
+    '"    threadgroup_barrier(mem_flags::mem_threadgroup);\\n"\n'
+    '"    for (int i = 0; i < n; i++) {\\n"\n'
+    '"      float total = 0.0;\\n"\n'
+    '"      for (uint g = 0; g < simds; g++) total += partial[g][i];\\n"\n'
+    '"      float2 dv = abs(batch[i] - pred);\\n"\n'
+    '"      total += p.lambda * (dv.x + dv.y);\\n"\n'
+    '"      if (total < bestCost) { bestCost = total; best = batch[i]; }\\n"\n'
+    '"    }\\n"\n'
+    '"    threadgroup_barrier(mem_flags::mem_threadgroup);\\n"\n'
+    '"    n = 0;\\n"\n'
+    '"  };\\n"\n'
+    '"  auto add = [&](float2 v) { batch[n++] = v; if (n == 8) flush(); };\\n"\n'
+    '"  for (int i = 0; i < nc; i++) add(cands[i]);\\n"\n'
+    '"  if (n > 0) flush();\\n"\n'
+    '"  // Nothing to find where a motion on offer already matches all but exactly (a still picture, a menu, a HUD).\\n"\n'
+    '"  bool found = bestCost < p.exact * 64.0;\\n"\n'
+    '"  float2 center = best;\\n"\n'
+    '"  for (int dy = -p.radius; dy <= p.radius && !found; dy++)\\n"\n'
+    '"    for (int dx = -p.radius; dx <= p.radius; dx++)\\n"\n'
+    '"      if (dx != 0 || dy != 0) add(center + float2(dx, dy));\\n"\n'
+    '"  if (n > 0) flush();\\n"\n'
+    '"  if (p.subpixel && !found) {\\n"\n'
+    '"    // Half a pixel each way: all eight around the best (1), or the four along the axes (2), which is within\\n"\n'
+    '"    // 0.01 dB of the eight on recorded game frames.\\n"\n'
+    '"    center = best;\\n"\n'
+    '"    for (int dy = -1; dy <= 1; dy++)\\n"\n'
+    '"      for (int dx = -1; dx <= 1; dx++)\\n"\n'
+    '"        if ((dx != 0 || dy != 0) && (p.subpixel == 1 || dx == 0 || dy == 0)) add(center + 0.5 * float2(dx, dy));\\n"\n'
+    '"    if (n > 0) flush();\\n"\n'
+    '"  }\\n"'
+)
+new = (
+    '"  float2 batch[8];\\n"\n'
+    '"  int n = 0;\\n"\n'
+    '"#define FG_FLUSH() do { \\\\\\n"\n'
+    '"    for (int _fi = 0; _fi < 8; _fi++) { \\\\\\n"\n'
+    '"      float _d = _fi < n ? abs(va - float(b.sample(lin, (qc + batch[_fi]) * invB).r)) : 0.0; \\\\\\n"\n'
+    '"      float _s = simd_sum(_d); \\\\\\n"\n'
+    '"      if (lane == 0) partial[simd][_fi] = _s; \\\\\\n"\n'
+    '"    } \\\\\\n"\n'
+    '"    threadgroup_barrier(mem_flags::mem_threadgroup); \\\\\\n"\n'
+    '"    for (int _fi = 0; _fi < n; _fi++) { \\\\\\n"\n'
+    '"      float _total = 0.0; \\\\\\n"\n'
+    '"      for (uint _g = 0; _g < simds; _g++) _total += partial[_g][_fi]; \\\\\\n"\n'
+    '"      float2 _dv = abs(batch[_fi] - pred); \\\\\\n"\n'
+    '"      _total += p.lambda * (_dv.x + _dv.y); \\\\\\n"\n'
+    '"      if (_total < bestCost) { bestCost = _total; best = batch[_fi]; } \\\\\\n"\n'
+    '"    } \\\\\\n"\n'
+    '"    threadgroup_barrier(mem_flags::mem_threadgroup); \\\\\\n"\n'
+    '"    n = 0; \\\\\\n"\n'
+    '"  } while (0)\\n"\n'
+    '"#define FG_ADD(v) do { batch[n++] = (v); if (n == 8) FG_FLUSH(); } while (0)\\n"\n'
+    '"  for (int i = 0; i < nc; i++) FG_ADD(cands[i]);\\n"\n'
+    '"  if (n > 0) FG_FLUSH();\\n"\n'
+    '"  // Nothing to find where a motion on offer already matches all but exactly (a still picture, a menu, a HUD).\\n"\n'
+    '"  bool found = bestCost < p.exact * 64.0;\\n"\n'
+    '"  float2 center = best;\\n"\n'
+    '"  for (int dy = -p.radius; dy <= p.radius && !found; dy++)\\n"\n'
+    '"    for (int dx = -p.radius; dx <= p.radius; dx++)\\n"\n'
+    '"      if (dx != 0 || dy != 0) FG_ADD(center + float2(dx, dy));\\n"\n'
+    '"  if (n > 0) FG_FLUSH();\\n"\n'
+    '"  if (p.subpixel && !found) {\\n"\n'
+    '"    // Half a pixel each way: all eight around the best (1), or the four along the axes (2), which is within\\n"\n'
+    '"    // 0.01 dB of the eight on recorded game frames.\\n"\n'
+    '"    center = best;\\n"\n'
+    '"    for (int dy = -1; dy <= 1; dy++)\\n"\n'
+    '"      for (int dx = -1; dx <= 1; dx++)\\n"\n'
+    '"        if ((dx != 0 || dy != 0) && (p.subpixel == 1 || dx == 0 || dy == 0)) FG_ADD(center + 0.5 * float2(dx, dy));\\n"\n'
+    '"    if (n > 0) FG_FLUSH();\\n"\n'
+    '"  }\\n"\n'
+    '"#undef FG_ADD\\n"\n'
+    '"#undef FG_FLUSH\\n"'
+)
+if old in src:
+    src = src.replace(old, new, 1)
+    open(path, "w", encoding="utf-8").write(src)
+elif "#define FG_FLUSH()" not in src:
+    sys.exit("error: expected AlloyFrameGenCore.m lambda block not found")
+PY
   /usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -dynamiclib \
     -install_name "@rpath/libAlloyFrameGen.dylib" \
     -o "$fg_out/libAlloyFrameGen.dylib" \
@@ -128,7 +224,7 @@ build_framegen() {
     -install_name "@rpath/libAlloyFrameGenCore.dylib" \
     -framework Foundation -framework Metal -framework MetalFX -framework QuartzCore -framework AppKit -framework CoreVideo -framework IOSurface \
     -o "$fg_out/libAlloyFrameGenCore.dylib" \
-    "$fg_src/AlloyFrameGenCore.m"
+    "$fg_stage/AlloyFrameGenCore.m"
   codesign --force --sign - "$fg_out/libAlloyFrameGen.dylib" "$fg_out/libAlloyFrameGenCore.dylib" >/dev/null 2>&1 || true
   echo "==> Frame Gen (arm64): ok ($fg_out)"
 }

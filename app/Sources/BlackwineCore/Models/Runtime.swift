@@ -1,10 +1,71 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import Darwin
 import Foundation
 
 public enum HostArchitecture: String, Codable, Sendable, CaseIterable {
     case arm64
     case x86_64
+}
+
+/// Apple Silicon generation detected from the host CPU/GPU brand string.
+/// Used to select generation-appropriate DXMT/Mullion defaults (e.g. Metal 3 and
+/// reduced register hoisting on M1/M2/M3 vs Metal 4 with full hoisting on M4+).
+public enum AppleSiliconGeneration: String, Codable, Sendable, Equatable {
+    case m1
+    case m2
+    case m3
+    case m4OrNewer
+    case unknown
+
+    public var displayName: String {
+        switch self {
+        case .m1: return "Apple M1"
+        case .m2: return "Apple M2"
+        case .m3: return "Apple M3"
+        case .m4OrNewer: return "Apple M4+"
+        case .unknown: return "Apple Silicon"
+        }
+    }
+
+    /// M1, M2, and M3 benefit from Metal 3 (avoiding Metal 4 MTLResidencySet churn)
+    /// and disabling M4-tuned 32-register load hoisting plus enabling LLVM O2 on airconv.
+    public var usesPreM4Tuning: Bool {
+        switch self {
+        case .m1, .m2, .m3: return true
+        case .m4OrNewer, .unknown: return false
+        }
+    }
+
+    public static func detect(brandString: String) -> AppleSiliconGeneration {
+        let lower = brandString.lowercased()
+        guard let range = lower.range(of: "apple m") else { return .unknown }
+        let suffix = lower[range.upperBound...]
+        let digits = suffix.prefix(while: { $0.isNumber })
+        guard let gen = Int(digits) else { return .unknown }
+        switch gen {
+        case 1: return .m1
+        case 2: return .m2
+        case 3: return .m3
+        case 4...: return .m4OrNewer
+        default: return .unknown
+        }
+    }
+
+    public static var current: AppleSiliconGeneration {
+        var size: Int = 0
+        guard sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0) == 0, size > 0 else {
+            return .unknown
+        }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("machdep.cpu.brand_string", &buffer, &size, nil, 0) == 0 else {
+            return .unknown
+        }
+        let brand = buffer.withUnsafeBufferPointer { ptr -> String in
+            ptr.baseAddress.map { String(cString: $0) } ?? ""
+        }
+        return detect(brandString: brand)
+    }
 }
 
 public enum RuntimeSource: String, Codable, Sendable {
@@ -64,6 +125,7 @@ public struct WineRuntime: Codable, Identifiable, Hashable, Sendable {
     public var hasGnuTLS: Bool
     public var hasFidelityFXStandIn: Bool
     public var hasStreamlineStandIn: Bool
+    public var hasAlloyFrameGen: Bool
     public var hasWineMono: Bool
     public var hasWineGecko: Bool
 
@@ -84,6 +146,7 @@ public struct WineRuntime: Codable, Identifiable, Hashable, Sendable {
         hasGnuTLS: Bool = false,
         hasFidelityFXStandIn: Bool = false,
         hasStreamlineStandIn: Bool = false,
+        hasAlloyFrameGen: Bool = false,
         hasWineMono: Bool = false,
         hasWineGecko: Bool = false
     ) {
@@ -103,6 +166,7 @@ public struct WineRuntime: Codable, Identifiable, Hashable, Sendable {
         self.hasGnuTLS = hasGnuTLS
         self.hasFidelityFXStandIn = hasFidelityFXStandIn
         self.hasStreamlineStandIn = hasStreamlineStandIn
+        self.hasAlloyFrameGen = hasAlloyFrameGen
         self.hasWineMono = hasWineMono
         self.hasWineGecko = hasWineGecko
     }
@@ -113,6 +177,7 @@ public struct WineRuntime: Codable, Identifiable, Hashable, Sendable {
     public var aarch64UnixDir: URL { root.appendingPathComponent("lib/wine/aarch64-unix") }
     public var aarch64WindowsDir: URL { root.appendingPathComponent("lib/wine/aarch64-windows") }
     public var i386WindowsDir: URL { root.appendingPathComponent("lib/wine/i386-windows") }
+    public var alloyFrameGenDylib: URL { root.appendingPathComponent("lib/frame-gen/libAlloyFrameGen.dylib") }
 
     public var displayName: String {
         let ver = version.map { "Wine \($0)" } ?? "Wine 12 ARM64"
