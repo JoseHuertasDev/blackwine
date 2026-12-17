@@ -20,7 +20,7 @@ Construir la mejor capa open source de compatibilidad Windows en Apple Silicon *
 - [x] Instalar `llvm-mingw-20261020-ucrt-macos-universal` y `llvm-15.0.7` estático ARM64 en `~/.blackwine/toolchain/`, más Wine Mono ARM64 (`11.3.0` con compat `11.3.99`).
 - [x] Pinear dependencias de build macOS en [`Brewfile`](../../Brewfile) (`bison`, `ccache`, `cmake`, `flex`, `freetype`, `gettext`, `gnutls`, `meson`, `ninja`, `pkgconf`, `sdl2-compat`).
 - [x] Pinear forks públicos y fuentes en [`sources.lock`](../../sources.lock):
-  - `wine` (`JoseHuertasDev/MetalSharp-Wine` rama `blackwine/wine` @ `bf8c609756`)
+  - `wine` (`JoseHuertasDev/MetalSharp-Wine` rama `blackwine/wine` @ `ec6a99c1b7`)
   - `fex` (`JoseHuertasDev/MetalSharp-Wine` rama `blackwine/fex` @ `3ffbbf54ba`)
   - `mullion` (`JoseHuertasDev/mullion` rama `blackwine` @ `ad028c9994`)
   - `alloy` (`FlakeIdea/alloy` `v3.0.1` @ `11e03603ba`, para `libAlloyFrameGen*.dylib`)
