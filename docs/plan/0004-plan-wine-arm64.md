@@ -20,9 +20,9 @@ Construir la mejor capa open source de compatibilidad Windows en Apple Silicon *
 - [x] Instalar `llvm-mingw-20261020-ucrt-macos-universal` y `llvm-15.0.7` estático ARM64 en `~/.blackwine/toolchain/`, más Wine Mono ARM64 (`11.3.0` con compat `11.3.99`).
 - [x] Pinear dependencias de build macOS en [`Brewfile`](../../Brewfile) (`bison`, `ccache`, `cmake`, `flex`, `freetype`, `gettext`, `gnutls`, `meson`, `ninja`, `pkgconf`, `sdl2-compat`).
 - [x] Pinear forks públicos y fuentes en [`sources.lock`](../../sources.lock):
-  - `wine` (`JoseHuertasDev/MetalSharp-Wine` rama `blackwine/wine` @ `5fdffe4e4e`)
+  - `wine` (`JoseHuertasDev/MetalSharp-Wine` rama `blackwine/wine` @ `bf8c609756`)
   - `fex` (`JoseHuertasDev/MetalSharp-Wine` rama `blackwine/fex` @ `3ffbbf54ba`)
-  - `mullion` (`JoseHuertasDev/mullion` rama `blackwine` @ `0d3a242c77`)
+  - `mullion` (`JoseHuertasDev/mullion` rama `blackwine` @ `ad028c9994`)
   - `alloy` (`FlakeIdea/alloy` `v3.0.1` @ `11e03603ba`, para `libAlloyFrameGen*.dylib`)
 - [x] Crear [`scripts/bootstrap.sh`](../../scripts/bootstrap.sh) + scripts de build en `scripts/` y validar con `zsh scripts/bootstrap.sh --check`.
 
@@ -43,8 +43,8 @@ Construir la mejor capa open source de compatibilidad Windows en Apple Silicon *
 - [x] Adoptar `dttdrv/mullion` (`v0.5.1`) en `JoseHuertasDev/mullion` (`blackwine`) como base ARM64X/i386 + `winemetal.so` con **Metal 4 (`MTL4`)**, **SM 6.8**, **RT 1.1**, **Mesh/AS Tier 1** (`scripts/build-dx12.sh`).
 - [x] Portar optimizaciones `airconv` (`ThreadLocalPassPipelines`, elisión BFS de `simdgroup_implicit_membarrier`) y `BytecodeDigestMemo` 64 MiB.
 - [x] Integrar mejoras de `dxmt-alloy` (`amd_fidelityfx_dx12.dll` FSR 3.1 → MetalFX, HDR10 100 nits + BT.2408 + Direct Display `BGR10A2Unorm`, `dxgi.maxFrameLatency`, `WMTMemoryKeeper`) y `libAlloyFrameGen{,Core}.dylib` (GPL-3.0 separado).
-- [x] Sumar fixes D3D12 en `mullion`: PSO sin `SV_Position`, `Evict`/`MakeResident`, memory cap, GS instance packing, Clear folding, Compute barrier dedup, serial compute heuristic y DSV read-only pass merging.
-- [x] Smoke GPU real en Apple M1 (`tests/dx12-smoke/`): D3D12 `FL=12_2`, `SM=6.8`, `ffxCreateContext(UPSCALE -> MetalFX): rc=0`, D3D11 `FL=11_1` (x64) y `FL=11_0` (x86) PASS; GravityMark (`-d3d12`) `144/144` PSOs sin error.
+- [x] Sumar fixes D3D12 en `mullion`: PSO sin `SV_Position`, `Evict`/`MakeResident`, memory cap, GS instance packing, Clear folding, Compute barrier dedup, serial compute heuristic, DSV read-only pass merging, especialización `LateSamplers` con resolución en `ExecuteCommandLists`, `CopyBufferRegion <= 256 B` inline en Compute, `start_stamps` diferidos y coalescing `Compute → Compute` en Metal 3.
+- [x] Smoke GPU real en Apple M1 (`tests/dx12-smoke/`): D3D12 `FL=12_2`, `SM=6.8`, `ffxCreateContext(UPSCALE -> MetalFX): rc=0`, D3D11 `FL=11_1` (x64) y `FL=11_0` (x86) PASS; GravityMark (`-d3d12`) `144/144` PSOs sin error; *Spider-Man Remastered* (Alto, 1440×900, M1 8-core): **48–62 FPS** con MetalFX + Alloy FrameGen (`-99,4 %` spills `>= 500 B`, `-92,6 %` splits `C→C`).
 - [ ] Integrar `WineMetalGL` (LGPL-3.0) como `opengl32` builtin para OpenGL 1.0–4.6 y Direct3D 1–9 → Metal directo.
 - [ ] Medición comparativa y depuración en juegos AAA reales contra Alloy 3.0.1 y CrossOver.
 
