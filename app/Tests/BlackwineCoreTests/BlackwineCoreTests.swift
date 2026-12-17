@@ -1142,5 +1142,30 @@ struct BlackwineCoreTests {
         #expect(m4Cmd.environment["DXMT_TEMP_O2"] == nil)
         #expect(m4Cmd.environment["WINEDLLOVERRIDES"]?.contains("amd_fidelityfx_dx12=b") == true)
         #expect(m4Cmd.environment["ALLOY_FRAMEGEN"] == "1")
+
+        // Games enable Alloy FrameGen by default even if legacy GraphicsSettings had frameGeneration: false
+        let legacyGame = WindowsApp(
+            name: "Legacy Game",
+            kind: .game,
+            folder: gameDir,
+            executableRelativePath: "Spider-Man.exe",
+            prefixID: prefix.id,
+            graphics: GraphicsSettings(profile: .maximum, preferMetal4: true, frameGeneration: false)
+        )
+        let defaultGameCmd = try m4Backend.launchCommand(for: legacyGame, prefix: prefix, runtime: runtime, logLevel: .standard)
+        #expect(defaultGameCmd.environment["ALLOY_FRAMEGEN"] == "1")
+        #expect(defaultGameCmd.environment["DYLD_INSERT_LIBRARIES"] == runtime.alloyFrameGenDylib.path)
+
+        // Debug opt-out disables Alloy FrameGen cleanly
+        var debugDisabledGame = legacyGame
+        debugDisabledGame.environment["BLACKWINE_DISABLE_FRAMEGEN"] = "1"
+        let disabledCmd = try m4Backend.launchCommand(for: debugDisabledGame, prefix: prefix, runtime: runtime, logLevel: .standard)
+        #expect(disabledCmd.environment["ALLOY_FRAMEGEN"] == nil)
+        #expect(disabledCmd.environment["DYLD_INSERT_LIBRARIES"] == nil)
+
+        var alloyZeroGame = legacyGame
+        alloyZeroGame.environment["ALLOY_FRAMEGEN"] = "0"
+        let zeroCmd = try m4Backend.launchCommand(for: alloyZeroGame, prefix: prefix, runtime: runtime, logLevel: .standard)
+        #expect(zeroCmd.environment["DYLD_INSERT_LIBRARIES"] == nil)
     }
 }

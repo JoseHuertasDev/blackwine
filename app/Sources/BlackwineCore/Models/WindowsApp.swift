@@ -72,7 +72,7 @@ public struct GraphicsSettings: Codable, Equatable, Hashable, Sendable {
     public var profile: PerformanceProfile = .maximum
     public var preferMetal4: Bool = true
     public var metalFXUpscaling: Bool = false
-    public var frameGeneration: Bool = false
+    public var frameGeneration: Bool = true
     public var metalHUD: Bool = false
     public var syncMode: SyncMode = .automatic
 
@@ -80,7 +80,7 @@ public struct GraphicsSettings: Codable, Equatable, Hashable, Sendable {
         profile: PerformanceProfile = .maximum,
         preferMetal4: Bool = true,
         metalFXUpscaling: Bool = false,
-        frameGeneration: Bool = false,
+        frameGeneration: Bool = true,
         metalHUD: Bool = false,
         syncMode: SyncMode = .automatic
     ) {

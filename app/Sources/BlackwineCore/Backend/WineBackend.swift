@@ -517,7 +517,12 @@ public struct WineBackend: Sendable {
             if app.graphics.metalFXUpscaling {
                 env["MULLION_METALFX_SPATIAL_SWAPCHAIN"] = "1"
             }
-            if app.graphics.frameGeneration {
+            let frameGenDebugDisabled =
+                app.environment["BLACKWINE_DISABLE_FRAMEGEN"] == "1" ||
+                app.environment["ALLOY_FRAMEGEN"] == "0" ||
+                ProcessInfo.processInfo.environment["BLACKWINE_DISABLE_FRAMEGEN"] == "1"
+            let wantsFrameGen = !frameGenDebugDisabled && (app.kind == .game || app.graphics.frameGeneration)
+            if wantsFrameGen {
                 if runtime.hasAlloyFrameGen {
                     let fgPath = runtime.alloyFrameGenDylib.path
                     if let existing = env["DYLD_INSERT_LIBRARIES"], !existing.isEmpty {
