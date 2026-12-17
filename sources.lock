@@ -21,7 +21,7 @@ MULLION_FORK_HTTPS="https://github.com/JoseHuertasDev/mullion.git"
 MULLION_FORK_SSH="git@github.com:JoseHuertasDev/mullion.git"
 MULLION_UPSTREAM="https://github.com/dttdrv/mullion.git"
 MULLION_BRANCH="blackwine"
-MULLION_COMMIT="ad028c9994489458715cbd1f1ed0d9a4df73da95"
+MULLION_COMMIT="a4373ef68e33a4fd14c098e0a6ae25924a7e9328"
 
 # Alloy Frame Generation helper sources (GPL-3.0, unmodified upstream tag)
 ALLOY_FORK_HTTPS="https://github.com/FlakeIdea/alloy.git"
