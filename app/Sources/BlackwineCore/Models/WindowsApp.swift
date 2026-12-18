@@ -68,8 +68,8 @@ public enum LogLevel: String, Codable, CaseIterable, Sendable {
 
     public var wineDebug: String {
         switch self {
-        case .errors: return "-all,err+all"
-        case .standard: return "fixme-all"
+        case .errors: return "-all,err+seh,err+module"
+        case .standard: return "-all,err+seh,err+module,err+virtual"
         case .verbose: return "fixme-all,+loaddll,+seh"
         }
     }

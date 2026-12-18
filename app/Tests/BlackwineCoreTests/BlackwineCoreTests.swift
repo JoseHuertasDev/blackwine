@@ -351,6 +351,9 @@ struct BlackwineCoreTests {
         #expect(LogLevel.errors.mullionLogLevel == "error")
         #expect(LogLevel.standard.mullionLogLevel == "warn")
         #expect(LogLevel.verbose.mullionLogLevel == "info")
+        #expect(LogLevel.errors.wineDebug == "-all,err+seh,err+module")
+        #expect(LogLevel.standard.wineDebug == "-all,err+seh,err+module,err+virtual")
+        #expect(LogLevel.verbose.wineDebug == "fixme-all,+loaddll,+seh")
 
         let targetExe = home.appendingPathComponent(".blackwine/targets/7zip/x/x64/7zFM.exe")
         guard FileManager.default.fileExists(atPath: targetExe.path) else { return }

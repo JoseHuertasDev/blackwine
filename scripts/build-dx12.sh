@@ -67,7 +67,15 @@ run_meson_build() {
 }
 
 build_arm64ec() {
-  local extra=(-Denable_d3d12=true -Denable_nvapi=true -Denable_nvngx=true)
+  local extra=(
+    -Denable_d3d12=true
+    -Denable_nvapi=true
+    -Denable_nvngx=true
+    "-Dc_args=['-marm64x','-march=armv8.5-a+crc+lse+dotprod+fp16+crypto']"
+    "-Dcpp_args=['-marm64x','-march=armv8.5-a+crc+lse+dotprod+fp16+crypto']"
+    "-Dbuild.c_args=['-mcpu=apple-m1']"
+    "-Dbuild.cpp_args=['-mcpu=apple-m1']"
+  )
   if grep -q "option('enable_ffxapi'" "$SRC/meson.options" 2>/dev/null; then
     extra+=(-Denable_ffxapi=true)
   fi
@@ -236,11 +244,11 @@ if old in src:
 elif "#define FG_FLUSH()" not in src:
     sys.exit("error: expected AlloyFrameGenCore.m lambda block not found")
 PY
-  /usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -dynamiclib \
+  /usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O3 -mcpu=apple-m1 -dynamiclib \
     -install_name "@rpath/libAlloyFrameGen.dylib" \
     -o "$fg_out/libAlloyFrameGen.dylib" \
     "$fg_src/AlloyFrameGen.m"
-  /usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O2 -dynamiclib -fobjc-arc \
+  /usr/bin/clang -arch arm64 -mmacosx-version-min=15.0 -O3 -mcpu=apple-m1 -dynamiclib -fobjc-arc \
     -install_name "@rpath/libAlloyFrameGenCore.dylib" \
     -framework Foundation -framework Metal -framework MetalFX -framework QuartzCore -framework AppKit -framework CoreVideo -framework IOSurface \
     -o "$fg_out/libAlloyFrameGenCore.dylib" \

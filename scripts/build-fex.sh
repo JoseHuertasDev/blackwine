@@ -11,7 +11,16 @@ build_pe() {
   local name="$1"
   local triple="$2"
   local B="$BW_BUILD/fex-$name"
-  echo "==> Building FEX ($name / $triple)..."
+  # Apple M1+ baseline ISA (ARMv8.5-A + LSE + dotprod + fp16 + crypto + crc).
+  # Verified constraints on llvm-mingw 23.1.4 (COFF/SEH):
+  # - TUNE_CPU=apple-m1 enables loop alignment that triggers LLVM #47432
+  #   ("Failed to evaluate function length in SEH unwind info") on both arm64ec and aarch64.
+  # - ENABLE_LTO=TRUE (ThinLTO) fails LLD-COFF resolution of ARM64EC "(EC symbol)" references
+  #   against non-LTO libc++.a, and drops function-level asm labels in GuestCodeRead.cpp on wow64.
+  # Using TUNE_ARCH=armv8.5-a+lse+dotprod+fp16+crypto with TUNE_CPU=none enables the full Apple
+  # Silicon ISA (including LSE atomics instead of LL/SC loops) cleanly on both PE targets.
+  local tune_arch="armv8.5-a+lse+dotprod+fp16+crypto"
+  echo "==> Building FEX ($name / $triple, arch=$tune_arch)..."
   (
     unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS OBJCFLAGS CC CXX OBJC SDKROOT MACOSX_DEPLOYMENT_TARGET CONFIG_SITE
     cmake -S "$S" -B "$B" -G Ninja \
@@ -26,7 +35,7 @@ build_pe() {
       -DENABLE_OFFLINE_TELEMETRY=FALSE \
       -DFMT_MODULE=OFF \
       -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
-      -DTUNE_ARCH=generic \
+      -DTUNE_ARCH="$tune_arch" \
       -DTUNE_CPU=none \
       -DRANGES_NATIVE=OFF \
       -DCMAKE_INSTALL_PREFIX="$BW_BUILD/fex-install" \
@@ -41,7 +50,7 @@ build_unixlib() {
   echo "==> Building FEX macOS unixlibs..."
   mkdir -p "$INST/lib/wine/aarch64-unix"
   for n in arm64ecfex wow64fex; do
-    /usr/bin/clang++ -std=c++20 -O2 -shared -fPIC -arch arm64 -mmacosx-version-min=15.0 \
+    /usr/bin/clang++ -std=c++20 -O3 -mcpu=apple-m1 -shared -fPIC -arch arm64 -mmacosx-version-min=15.0 \
       -Wl,-install_name,"@rpath/lib${n}.so" \
       -I"$S/Source/Windows/UnixLib" \
       "$S/Source/Windows/UnixLib/FEXUnixLib.cpp" \
