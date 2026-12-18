@@ -8,7 +8,7 @@ enabled = false
 [[d1_databases]]
 binding = "DB"
 database_name = "blackwine-telemetry"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "984118f8-6f25-40bb-8d15-a7bf2e415680"
 
 # Add ADMIN_TOKEN as a Worker secret (never commit it here):
 #   npx wrangler secret put ADMIN_TOKEN
