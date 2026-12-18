@@ -223,6 +223,7 @@ public struct WineBackend: Sendable {
             "WINEPREFIX": prefix.path.path,
             "WINEDEBUG": logLevel.wineDebug,
             "FEX_TSOENABLED": "1",
+            "WINE_4K_PAGES": "1",
         ]
         if runtime.hasMSync {
             env["WINEMSYNC"] = "1"
@@ -596,9 +597,13 @@ public struct WineBackend: Sendable {
         let compat = AppCompatibility.adjust(arguments: appArgs, executable: exe)
         notes.append(contentsOf: compat.notes)
 
+        // Launch via `start /wait /unix` so the entitled wine.app loader spawns the target
+        // Windows executable via ntdll's spawn_loader() with 4 KiB pages (posix_spawnattr_set_4k_page_size_np).
+        // Running the target directly in the initial 16 KiB wine.app process fails on PE binaries
+        // with 4 KiB IMAGE_SCN_MEM_SHARED|IMAGE_SCN_MEM_WRITE sections (e.g. Spider-Man Remastered).
         return LaunchCommand(
             executable: runtime.wineBinary,
-            arguments: [exe.path] + compat.arguments,
+            arguments: ["start", "/wait", "/unix", exe.path] + compat.arguments,
             environment: env,
             workingDirectory: Self.resolvedWorkingDirectory(for: app),
             waitsForChildProcesses: compat.waitsForChildProcesses,
