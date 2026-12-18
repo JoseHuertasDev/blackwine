@@ -80,7 +80,11 @@ public enum AppUpdater {
         return .available(release)
     }
 
-    public static func check(currentVersion: String, feedURL: URL) async throws -> AppUpdateCheckResult {
+    public static func check(
+        currentVersion: String,
+        feedURL: URL,
+        systemVersion: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) async throws -> AppUpdateCheckResult {
         guard RuntimeDownloader.isTrustedURL(feedURL) else {
             throw UpdateError.untrustedURL(feedURL.absoluteString)
         }
@@ -97,7 +101,7 @@ public enum AppUpdater {
         } catch {
             throw UpdateError.invalidResponse(error.localizedDescription)
         }
-        return evaluate(release: release, currentVersion: currentVersion)
+        return evaluate(release: release, currentVersion: currentVersion, systemVersion: systemVersion)
     }
 
     public static func prepareUpdate(

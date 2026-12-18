@@ -751,9 +751,17 @@ struct ProductionReadinessTests {
         defer { feedServer.stop() }
         let checkResult = try await AppUpdater.check(
             currentVersion: "1.0.0",
-            feedURL: feedServer.baseURL.appendingPathComponent("latest.json")
+            feedURL: feedServer.baseURL.appendingPathComponent("latest.json"),
+            systemVersion: OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)
         )
         #expect(checkResult == .available(validRelease))
+
+        let checkOldOS = try await AppUpdater.check(
+            currentVersion: "1.0.0",
+            feedURL: feedServer.baseURL.appendingPathComponent("latest.json"),
+            systemVersion: OperatingSystemVersion(majorVersion: 15, minorVersion: 0, patchVersion: 0)
+        )
+        #expect(checkOldOS == .needsNewerMacOS(validRelease))
 
         // Reject wrong bundle ID.
         let wrongIDZip = try makeAppZip(bundleID: "com.evil.spoof", version: "1.1.0", name: "wrongid")
