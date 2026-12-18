@@ -1,6 +1,7 @@
 /scratch/
 /build/
 /dist/
+/perf-runs/
 .DS_Store
 *.dSYM/
 __pycache__/

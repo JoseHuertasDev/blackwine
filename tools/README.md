@@ -14,3 +14,11 @@ Utilidades de verificación del repositorio. Los scripts de bootstrap, compilaci
 |---|---|
 | `tools/docs/links.py [--map \| --ref REV \| --new-since BASE]` | Verifica enlaces Markdown y rutas de código en los `.md`, detecta documentos huérfanos (`--orphans`) y valida que `## Estructura` de `CLAUDE.md` coincida con las carpetas de nivel 1 y 2 (`--map`). |
 | `tools/docs/test_links.py` | Suite `unittest` para `tools/docs/links.py`. |
+
+## `perf/` — Túnel de Viento y perfilado empírico
+
+| Script | Para qué |
+|---|---|
+| `tools/perf/bench-session.sh` | Lanza un juego bajo el runtime ARM64 de BlackWine en modo `clean` (FPS oficial sin overhead), `diag` (`MULLION_GPU_STATS=1`, `FEX_PROFILESTATS=1`, opcional `MULLION_DIAG=profile` y `xctrace`) o `gputrace` (`MTL_CAPTURE_ENABLED=1` con `BLACKWINE_DISABLE_FRAMEGEN=1`) y guarda artefactos en `perf-runs/`. |
+| `tools/perf/fex-stats.py` | Lector en vivo de la memoria compartida `fex-<pid>-stats` (`FEX_PROFILESTATS=1`): JIT ms, tasa de hit AOT en disco, `SIGBUS`, `SMC`, `FloatFallback` y locks de `CodeCache`. |
+| `tools/perf/analyze-session.py` | Correlaciona `metrics.json`, `game.log`, `mullion-*.diag` y `fex_stats.json` para generar el Presupuesto del Frame (`summary.json` + `report.md`) y comparativas Antes vs Después (`--compare`). |

@@ -33,7 +33,7 @@ BlackWine se construye sobre el stack nativo ARM64 ([ADR 0001](docs/adr/0001-arq
 - `docs/`: documentación viva del stack actual.
   - `docs/adr/`: decisiones de arquitectura vigentes ([ADR 0001](docs/adr/0001-arquitectura-wine-arm64-fex.md)).
   - `docs/estado/`: estado actual del proyecto ([2026-12-17-estado-actual.md](docs/estado/2026-12-17-estado-actual.md)).
-  - `docs/plan/`: planes vigentes por hitos ([0004-plan-wine-arm64.md](docs/plan/0004-plan-wine-arm64.md), [0005-plan-produccion.md](docs/plan/0005-plan-produccion.md)).
+  - `docs/plan/`: planes vigentes por hitos ([0004-plan-wine-arm64.md](docs/plan/0004-plan-wine-arm64.md), [0005-plan-produccion.md](docs/plan/0005-plan-produccion.md), [0006-plan-performance-lab.md](docs/plan/0006-plan-performance-lab.md)).
   - `docs/specs/`: referencia técnica FEX HW TSO / AOT ([0030-fex-tso-aot.md](docs/specs/0030-fex-tso-aot.md)).
 - `packaging/`: empaquetado de distribución para usuarios finales.
   - `packaging/homebrew/`: cask oficial de Homebrew (`packaging/homebrew/blackwine.rb`).
@@ -41,9 +41,10 @@ BlackWine se construye sobre el stack nativo ARM64 ([ADR 0001](docs/adr/0001-arq
 - `server/`: servicios backend del proyecto.
   - `server/telemetry/`: Cloudflare Worker + D1 para telemetría técnica anonimizada (`POST /v1/session`) y consulta para agentes (`/v1/admin/*`).
 - `tests/dx12-smoke/`: pruebas de humo GPU D3D11/D3D12 (x64 y x86).
-- `tools/`: utilidades de verificación del repo.
+- `tools/`: utilidades de verificación y perfilado del repo.
   - `tools/cleanroom/`: gate clean-room, fronteras de licencia y portabilidad (`check.sh`).
   - `tools/docs/`: verificación determinista de enlaces y mapa de carpetas (`links.py`).
+  - `tools/perf/`: Túnel de Viento y análisis empírico de performance (`bench-session.sh`, `fex-stats.py`, `analyze-session.py`).
 - `sources.lock` y `Brewfile`: manifiestos pineados de forks públicos, Wine Mono ARM64, toolchains y dependencias Homebrew.
 - `build/` y `dist/` (ignorados por git): salida local de `scripts/build-app.sh` (`build/BlackWine.app`) y artefactos de release (`dist/*.dmg`, `dist/*.zip`, `dist/runtime/`).
 - `~/.blackwine/` (fuera del repo): workspace efímero y regenerable (`src`, `build`, `runtime`, `toolchain`, `downloads`, `logs`, `signing`). **Nunca dejar cambios propios sin commitear ni pushear a nuestros forks.**
