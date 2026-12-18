@@ -29,7 +29,7 @@ public struct LaunchCommand: Equatable, Sendable {
 }
 
 /// Native ARM64 Wine 12 + FEX + DXMT Metal 4 runtime discovery and command builder.
-/// Zero Rosetta 2, zero x86_64 Wine builds, zero proprietary D3DMetal.
+/// Zero Rosetta 2, zero x86_64 Wine builds, zero proprietary translation layers.
 public struct WineBackend: Sendable {
     public var customRuntimeRoot: URL?
     public var fexCacheDirectory: URL
@@ -48,7 +48,7 @@ public struct WineBackend: Sendable {
         self.hostSilicon = hostSilicon
     }
 
-    // MARK: - Runtime Discovery (BLACKWINE_RUNTIME → Bundle Resources → ~/.blackwine/runtime)
+    // MARK: - Runtime Discovery (BLACKWINE_RUNTIME → Custom → Bundle Resources → Support Download → ~/.blackwine/runtime)
 
     public func candidateRoots() -> [(source: RuntimeSource, url: URL)] {
         var candidates: [(RuntimeSource, URL)] = []
@@ -61,6 +61,8 @@ public struct WineBackend: Sendable {
         if let bundled = Bundle.main.resourceURL?.appendingPathComponent("runtime", isDirectory: true) {
             candidates.append((.bundled, bundled))
         }
+        let downloaded = AppSettings.supportDirectory.appendingPathComponent("runtime", isDirectory: true)
+        candidates.append((.downloaded, downloaded))
         let devHome = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".blackwine/runtime", isDirectory: true)
         candidates.append((.devHome, devHome))
@@ -71,8 +73,16 @@ public struct WineBackend: Sendable {
         let fm = FileManager.default
         var seen = Set<String>()
         for (source, root) in candidateRoots() {
-            let binary = root.appendingPathComponent("bin/wine")
-            guard fm.isExecutableFile(atPath: binary.path) else { continue }
+            let bundledLoader = root.appendingPathComponent("lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine")
+            let fallbackLoader = root.appendingPathComponent("bin/wine")
+            let binary: URL
+            if fm.isExecutableFile(atPath: bundledLoader.path) {
+                binary = bundledLoader
+            } else if fm.isExecutableFile(atPath: fallbackLoader.path) {
+                binary = fallbackLoader
+            } else {
+                continue
+            }
             let canonical = binary.resolvingSymlinksInPath().path
             guard seen.insert(canonical).inserted else { continue }
             let runtime = inspectRuntime(source: source, root: root, binary: binary, probeVersion: probeVersion)
@@ -218,14 +228,14 @@ public struct WineBackend: Sendable {
             env["WINEMSYNC"] = "1"
         }
         if !runtime.hasWineGecko {
-            // Wine Gecko is omitted from blackwine; disable mshtml so installers never open
+            // Wine Gecko is omitted from BlackWine; disable mshtml so installers never open
             // a blocking "Wine Gecko Installer" modal prompt.
             env["WINEDLLOVERRIDES"] = "mshtml="
         }
         if enableFEXAOT {
             env.merge(FEXAOTService.environment(cacheDirectory: fexCacheDirectory)) { _, new in new }
         }
-        // URLs opened by Windows apps or services (winebrowser → xdg-open) go through blackwine's macOS URL opener.
+        // URLs opened by Windows apps or services (winebrowser → xdg-open) go through BlackWine's macOS URL opener.
         if let helpers = HostIntegration.ensureURLOpener() {
             env["PATH"] = HostIntegration.path(prepending: helpers, to: ProcessInfo.processInfo.environment["PATH"])
         }
@@ -462,7 +472,8 @@ public struct WineBackend: Sendable {
         extraFileArguments: [URL] = [],
         prefix: WinePrefix,
         runtime: WineRuntime,
-        logLevel: LogLevel = .standard
+        logLevel: LogLevel = .standard,
+        metricsOutputURL: URL? = nil
     ) throws -> LaunchCommand {
         guard runtime.isNativeArm64 else { throw BlackwineError.runtimeNotArm64(path: runtime.wineBinary.path) }
         guard FileManager.default.isExecutableFile(atPath: runtime.wineBinary.path) else {
@@ -558,6 +569,9 @@ public struct WineBackend: Sendable {
         env["BLACKWINE_CHILD_CATEGORY"] = "public.app-category.games"
         if let icns = Self.resolveAppIconICNS(for: app) {
             env["BLACKWINE_APP_ICON"] = icns.path
+        }
+        if let metricsOutputURL {
+            env["BLACKWINE_METRICS_OUT"] = metricsOutputURL.path
         }
 
         for (k, v) in app.environment {
@@ -685,7 +699,7 @@ public struct WineBackend: Sendable {
 
     public static func validateUserEnvironment(_ environment: [String: String]) throws {
         let blocked = ["DYLD_", "LD_"]
-        let managed: Set<String> = ["WINEPREFIX", "WINEDEBUG"]
+        let managed: Set<String> = ["WINEPREFIX", "WINEDEBUG", "BLACKWINE_METRICS_OUT"]
         for key in environment.keys {
             guard key.range(of: "^[A-Za-z_][A-Za-z0-9_]*$", options: .regularExpression) != nil else {
                 throw BlackwineError.invalidEnvironmentKey(key)

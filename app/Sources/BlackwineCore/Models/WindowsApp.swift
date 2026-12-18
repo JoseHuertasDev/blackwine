@@ -9,9 +9,13 @@ public enum AppKind: String, Codable, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 
     public var displayName: String {
+        localizedDisplayName()
+    }
+
+    public func localizedDisplayName(language: ResolvedLanguage? = nil) -> String {
         switch self {
-        case .application: return "Aplicación"
-        case .game: return "Juego"
+        case .application: return L10n.t(en: "App", es: "Aplicación", language: language)
+        case .game: return L10n.t(en: "Game", es: "Juego", language: language)
         }
     }
 }
@@ -24,18 +28,29 @@ public enum PerformanceProfile: String, Codable, CaseIterable, Identifiable, Sen
     public var id: String { rawValue }
 
     public var displayName: String {
+        localizedDisplayName()
+    }
+
+    public func localizedDisplayName(language: ResolvedLanguage? = nil) -> String {
         switch self {
-        case .powerSaver: return "Ahorro"
-        case .balanced: return "Balanceado"
-        case .maximum: return "Máximo"
+        case .powerSaver: return L10n.t(en: "Power Saver", es: "Ahorro", language: language)
+        case .balanced: return L10n.t(en: "Balanced", es: "Balanceado", language: language)
+        case .maximum: return L10n.t(en: "Maximum", es: "Máximo", language: language)
         }
     }
 
     public var subtitle: String {
+        localizedSubtitle()
+    }
+
+    public func localizedSubtitle(language: ResolvedLanguage? = nil) -> String {
         switch self {
-        case .powerSaver: return "Menor consumo y temperatura"
-        case .balanced: return "Fluido y estable por defecto"
-        case .maximum: return "Metal 4 + MetalFX y prioridad máxima"
+        case .powerSaver:
+            return L10n.t(en: "Less heat and longer battery life", es: "Menos calor y más batería", language: language)
+        case .balanced:
+            return L10n.t(en: "Good FPS without draining the battery fast", es: "Buen rendimiento sin liquidar la batería", language: language)
+        case .maximum:
+            return L10n.t(en: "Max FPS for heavy games", es: "Máximo rendimiento para juegos pesados", language: language)
         }
     }
 }
@@ -105,9 +120,9 @@ public struct WindowsApp: Codable, Identifiable, Hashable, Sendable {
     public var workingDirectory: URL?
     public var environment: [String: String]
     public var graphics: GraphicsSettings
-    /// Cached PNG icon extracted from the PE executable for display in blackwine.
+    /// Cached PNG icon extracted from the PE executable for display in BlackWine.
     public var iconPNGPath: URL?
-    /// Generated lightweight launcher in `~/Applications/blackwine/<Name>.app`.
+    /// Generated lightweight launcher in `~/Applications/BlackWine/<Name>.app`.
     public var shortcutAppPath: URL?
     public var notes: String
     public var dateAdded: Date
@@ -158,19 +173,66 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var enableFEXAOT: Bool = true
     public var logLevel: LogLevel = .standard
     public var createMacShortcutsByDefault: Bool = true
+    public var language: AppLanguage = .system
+    public var acceptedTermsVersion: Int = 0
+    public var completedOnboarding: Bool = false
+    public var completedSessionsCount: Int = 0
+    public var lastSupportPromptAt: Date? = nil
+    public var runtimePackageID: String? = nil
 
     public init(
         customRuntimePath: URL? = nil,
         defaultProfile: PerformanceProfile = .maximum,
         enableFEXAOT: Bool = true,
         logLevel: LogLevel = .standard,
-        createMacShortcutsByDefault: Bool = true
+        createMacShortcutsByDefault: Bool = true,
+        language: AppLanguage = .system,
+        acceptedTermsVersion: Int = 0,
+        completedOnboarding: Bool = false,
+        completedSessionsCount: Int = 0,
+        lastSupportPromptAt: Date? = nil,
+        runtimePackageID: String? = nil
     ) {
         self.customRuntimePath = customRuntimePath
         self.defaultProfile = defaultProfile
         self.enableFEXAOT = enableFEXAOT
         self.logLevel = logLevel
         self.createMacShortcutsByDefault = createMacShortcutsByDefault
+        self.language = language
+        self.acceptedTermsVersion = acceptedTermsVersion
+        self.completedOnboarding = completedOnboarding
+        self.completedSessionsCount = completedSessionsCount
+        self.lastSupportPromptAt = lastSupportPromptAt
+        self.runtimePackageID = runtimePackageID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case customRuntimePath
+        case defaultProfile
+        case enableFEXAOT
+        case logLevel
+        case createMacShortcutsByDefault
+        case language
+        case acceptedTermsVersion
+        case completedOnboarding
+        case completedSessionsCount
+        case lastSupportPromptAt
+        case runtimePackageID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.customRuntimePath = try container.decodeIfPresent(URL.self, forKey: .customRuntimePath)
+        self.defaultProfile = try container.decodeIfPresent(PerformanceProfile.self, forKey: .defaultProfile) ?? .maximum
+        self.enableFEXAOT = try container.decodeIfPresent(Bool.self, forKey: .enableFEXAOT) ?? true
+        self.logLevel = try container.decodeIfPresent(LogLevel.self, forKey: .logLevel) ?? .standard
+        self.createMacShortcutsByDefault = try container.decodeIfPresent(Bool.self, forKey: .createMacShortcutsByDefault) ?? true
+        self.language = try container.decodeIfPresent(AppLanguage.self, forKey: .language) ?? .system
+        self.acceptedTermsVersion = try container.decodeIfPresent(Int.self, forKey: .acceptedTermsVersion) ?? 0
+        self.completedOnboarding = try container.decodeIfPresent(Bool.self, forKey: .completedOnboarding) ?? false
+        self.completedSessionsCount = try container.decodeIfPresent(Int.self, forKey: .completedSessionsCount) ?? 0
+        self.lastSupportPromptAt = try container.decodeIfPresent(Date.self, forKey: .lastSupportPromptAt)
+        self.runtimePackageID = try container.decodeIfPresent(String.self, forKey: .runtimePackageID)
     }
 
     public static var supportDirectory: URL {
@@ -189,7 +251,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     public static var shortcutsDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Applications/blackwine", isDirectory: true)
+            .appendingPathComponent("Applications/BlackWine", isDirectory: true)
     }
 }
 

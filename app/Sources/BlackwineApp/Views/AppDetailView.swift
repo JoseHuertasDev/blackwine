@@ -8,12 +8,15 @@ struct AppDetailView: View {
     let app: WindowsApp
     @EnvironmentObject private var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var showAdvanced = false
     @State private var showLogs = false
     @State private var confirmUninstall = false
 
     private var state: LaunchState { model.launchStates[app.id] ?? .idle }
     private var logs: [LogLine] { model.logsByApp[app.id] ?? [] }
+    private var crashAnalysis: CrashAnalysis? { model.lastCrashByApp[app.id] }
 
     var body: some View {
         ScrollView {
@@ -22,63 +25,95 @@ struct AppDetailView: View {
                 Divider().overlay(Color.white.opacity(0.08))
 
                 VStack(alignment: .leading, spacing: 18) {
+                    if !model.macConditions.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(model.macConditions) { notice in
+                                macConditionBanner(notice)
+                            }
+                        }
+                    }
+
+                    if let crash = crashAnalysis {
+                        crashBanner(crash)
+                    }
+
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Categoría")
+                        Text(model.t(en: "Category", es: "Categoría"))
                             .font(BWTypography.caption)
                             .foregroundStyle(Color.white.opacity(0.60))
-                        Picker("Categoría", selection: kindBinding) {
-                            Text("App").tag(AppKind.application)
-                            Text("Juego").tag(AppKind.game)
+                        Picker(model.t(en: "Category", es: "Categoría"), selection: kindBinding) {
+                            Text(model.t(en: "App", es: "App")).tag(AppKind.application)
+                            Text(model.t(en: "Game", es: "Juego")).tag(AppKind.game)
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
                     }
 
-                    DisclosureGroup("Opciones avanzadas", isExpanded: $showAdvanced) {
+                    DisclosureGroup(model.t(en: "Advanced options", es: "Opciones avanzadas"), isExpanded: $showAdvanced) {
                         VStack(alignment: .leading, spacing: 12) {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("Energía y fluidez")
+                                Text(model.t(en: "Performance", es: "Rendimiento"))
                                     .font(BWTypography.caption)
                                     .foregroundStyle(Color.white.opacity(0.60))
-                                Picker("Energía y fluidez", selection: profileBinding) {
+                                Picker(model.t(en: "Performance", es: "Rendimiento"), selection: profileBinding) {
                                     ForEach(PerformanceProfile.allCases) { profile in
-                                        Text(profile.displayName).tag(profile)
+                                        Text(profile.localizedDisplayName(language: model.resolvedLanguage)).tag(profile)
                                     }
                                 }
                                 .pickerStyle(.segmented)
                                 .labelsHidden()
-                                Text(humanProfileSubtitle(app.graphics.profile))
+                                Text(app.graphics.profile.localizedSubtitle(language: model.resolvedLanguage))
                                     .font(BWTypography.caption)
+                                    .lineSpacing(BWTypography.captionLineSpacing)
                                     .foregroundStyle(Color.white.opacity(0.55))
                             }
 
                             if app.kind == .game {
                                 Divider().overlay(Color.white.opacity(0.08))
                                 advancedToggle(
-                                    title: "Ganar fluidez en juegos pesados",
-                                    helper: "Sube los FPS en pantallas grandes. Si notás texto borroso, dejalo apagado.",
+                                    title: model.t(en: "MetalFX Upscaling", es: "Escalado MetalFX"),
+                                    helper: model.t(
+                                        en: "Better FPS on big displays. Turn off if text looks blurry.",
+                                        es: "Más FPS en pantallas grandes. Apagalo si el texto se ve borroso."
+                                    ),
                                     isOn: metalFXBinding
                                 )
                                 advancedToggle(
-                                    title: "Modo compatibilidad",
-                                    helper: "Activalo solo si un juego antiguo tiene errores de imagen o se cierra.",
+                                    title: model.t(en: "Compatibility mode", es: "Modo compatibilidad"),
+                                    helper: model.t(
+                                        en: "Use if an older game glitches or crashes.",
+                                        es: "Activalo si un juego viejo tiene fallos gráficos o se cierra."
+                                    ),
                                     isOn: legacyCompatibilityBinding
                                 )
                                 advancedToggle(
-                                    title: "Mostrar medidor de FPS",
-                                    helper: "Muestra la velocidad en pantalla mientras jugás.",
+                                    title: model.t(en: "Show FPS counter", es: "Mostrar medidor de FPS"),
+                                    helper: model.t(
+                                        en: "Show live FPS while playing.",
+                                        es: "Muestra los FPS mientras jugás."
+                                    ),
                                     isOn: hudBinding
                                 )
                             }
 
                             Divider().overlay(Color.white.opacity(0.08))
 
-                            Button("Volver a crear acceso en Aplicaciones") {
+                            Button {
+                                model.showGraphicsGuide = true
+                            } label: {
+                                Label(
+                                    model.t(en: "Graphics Guide", es: "Guía gráfica"),
+                                    systemImage: "sparkles.tv"
+                                )
+                            }
+                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
+
+                            Button(model.t(en: "Recreate Applications shortcut", es: "Recrear acceso en Aplicaciones")) {
                                 model.regenerateShortcut(for: app)
                             }
                             .buttonStyle(BWPressButtonStyle(variant: .secondary))
 
-                            DisclosureGroup("Registro de diagnóstico (\(logs.count))", isExpanded: $showLogs) {
+                            DisclosureGroup(isExpanded: $showLogs) {
                                 ScrollView {
                                     LazyVStack(alignment: .leading, spacing: 2) {
                                         ForEach(logs.suffix(120)) { line in
@@ -95,6 +130,12 @@ struct AppDetailView: View {
                                 .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
                                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75))
                                 .padding(.top, 4)
+                            } label: {
+                                Text(model.t(
+                                    en: "Diagnostic log (\(logs.count))",
+                                    es: "Registro de diagnóstico (\(logs.count))"
+                                ))
+                                .monospacedDigit()
                             }
                             .font(BWTypography.subheadline)
                         }
@@ -106,7 +147,7 @@ struct AppDetailView: View {
 
                     Divider().overlay(Color.white.opacity(0.08))
 
-                    Button("Desinstalar…") {
+                    Button(model.t(en: "Uninstall…", es: "Desinstalar…")) {
                         confirmUninstall = true
                     }
                     .buttonStyle(BWPressButtonStyle(variant: .destructive, fillsWidth: true, minHeight: 34))
@@ -115,32 +156,118 @@ struct AppDetailView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .background(BWTheme.obsidianSidebar.opacity(0.88))
+        .background {
+            if reduceTransparency {
+                BWTheme.obsidianSidebar
+            } else {
+                Rectangle()
+                    .fill(.regularMaterial)
+                    .overlay(BWTheme.obsidianSidebar.opacity(0.84))
+            }
+        }
         .overlay(alignment: .leading) {
             Rectangle()
-                .fill(Color.white.opacity(0.08))
-                .frame(width: 0.75)
+                .fill(Color.white.opacity(contrast == .increased ? 0.24 : 0.08))
+                .frame(width: contrast == .increased ? 1.0 : 0.75)
         }
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: showAdvanced)
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: showLogs)
+        .onAppear {
+            model.refreshSystemChecks()
+        }
         .confirmationDialog(
-            "¿Desinstalar \(app.name)?",
+            model.t(en: "Uninstall \(app.name)?", es: "¿Desinstalar \(app.name)?"),
             isPresented: $confirmUninstall,
             titleVisibility: .visible
         ) {
-            Button("Mover a la Papelera", role: .destructive) {
+            Button(model.t(en: "Move to Trash", es: "Mover a la Papelera"), role: .destructive) {
                 model.uninstall(app)
             }
-            Button("Cancelar", role: .cancel) {}
+            Button(model.t(en: "Cancel", es: "Cancelar"), role: .cancel) {}
         } message: {
-            Text("\(app.name) y sus archivos se moverán a la Papelera.")
+            Text(model.t(
+                en: "\(app.name) and its container will be moved to the Trash.",
+                es: "\(app.name) y sus archivos de entorno se moverán a la Papelera."
+            ))
+        }
+    }
+
+    private func macConditionBanner(_ notice: MacConditions.ConditionNotice) -> some View {
+        let tint: Color = notice.isWarning ? BWTheme.warnAmber : BWTheme.metalCyan
+        return BWSurfaceCard(cornerRadius: 11, glowTint: notice.isWarning ? BWTheme.warnAmber : nil) {
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: notice.isWarning ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(notice.title)
+                        .font(BWTypography.caption)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.white)
+                    Text(notice.detail)
+                        .font(BWTypography.caption)
+                        .fontWeight(.regular)
+                        .lineSpacing(BWTypography.captionLineSpacing)
+                        .foregroundStyle(Color.white.opacity(0.68))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+        }
+    }
+
+    private func crashBanner(_ crash: CrashAnalysis) -> some View {
+        BWSurfaceCard(cornerRadius: 11, glowTint: BWTheme.ember) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.octagon.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(BWTheme.emberBright)
+                        .padding(.top, 1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(crash.title)
+                            .font(BWTypography.caption)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(.white)
+                        Text(crash.detail)
+                            .font(BWTypography.caption)
+                            .fontWeight(.regular)
+                            .lineSpacing(BWTypography.captionLineSpacing)
+                            .foregroundStyle(Color.white.opacity(0.75))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    Button {
+                        model.lastCrashByApp[app.id] = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.white.opacity(0.65))
+                    }
+                    .buttonStyle(BWIconCircleButtonStyle(size: 24, subtle: true))
+                    .frame(minWidth: 24, minHeight: 24)
+                    .accessibilityLabel(model.t(en: "Dismiss", es: "Cerrar"))
+                }
+
+                if !crash.suggestion.isEmpty {
+                    Text(crash.suggestion)
+                        .font(BWTypography.caption)
+                        .lineSpacing(BWTypography.captionLineSpacing)
+                        .foregroundStyle(BWTheme.warnAmber)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 22)
+                }
+            }
+            .padding(10)
         }
     }
 
     private var showcaseHeader: some View {
         VStack(spacing: 14) {
             ZStack {
-                if let pngPath = app.iconPNGPath, let img = NSImage(contentsOf: pngPath) {
+                if !reduceTransparency, let img = BWIconImageCache.image(for: app.iconPNGPath) {
                     Image(nsImage: img)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
@@ -162,7 +289,7 @@ struct AppDetailView: View {
 
                 if state.isRunning {
                     BWStatusPill(
-                        text: "En ejecución",
+                        text: model.t(en: "Running", es: "En ejecución"),
                         tint: BWTheme.liveGreen,
                         icon: "circle.fill",
                         isPulsing: true
@@ -175,14 +302,24 @@ struct AppDetailView: View {
                     Button {
                         model.stop(app)
                     } label: {
-                        Label(app.kind == .game ? "Cerrar juego" : "Cerrar app", systemImage: "stop.fill")
+                        Label(
+                            app.kind == .game
+                                ? model.t(en: "Quit Game", es: "Cerrar juego")
+                                : model.t(en: "Quit App", es: "Cerrar app"),
+                            systemImage: "stop.fill"
+                        )
                     }
                     .buttonStyle(BWPressButtonStyle(variant: .destructive, fillsWidth: true, minHeight: 36))
                 } else {
                     Button {
                         model.launch(app)
                     } label: {
-                        Label(app.kind == .game ? "Jugar" : "Abrir", systemImage: "play.fill")
+                        Label(
+                            app.kind == .game
+                                ? model.t(en: "Play", es: "Jugar")
+                                : model.t(en: "Open", es: "Abrir"),
+                            systemImage: "play.fill"
+                        )
                     }
                     .buttonStyle(BWPressButtonStyle(variant: .primary, fillsWidth: true, minHeight: 36))
                 }
@@ -195,8 +332,8 @@ struct AppDetailView: View {
                             .frame(width: 16, height: 16)
                     }
                     .buttonStyle(BWPressButtonStyle(variant: .secondary, minHeight: 36))
-                    .help("Mostrar en Aplicaciones")
-                    .accessibilityLabel("Mostrar en Aplicaciones")
+                    .help(model.t(en: "Show in Applications", es: "Mostrar en Aplicaciones"))
+                    .accessibilityLabel(model.t(en: "Show in Applications", es: "Mostrar en Aplicaciones"))
                 } else {
                     Button {
                         model.regenerateShortcut(for: app)
@@ -205,8 +342,8 @@ struct AppDetailView: View {
                             .frame(width: 16, height: 16)
                     }
                     .buttonStyle(BWPressButtonStyle(variant: .secondary, minHeight: 36))
-                    .help("Sumar a Aplicaciones")
-                    .accessibilityLabel("Sumar a Aplicaciones")
+                    .help(model.t(en: "Add to Applications", es: "Sumar a Aplicaciones"))
+                    .accessibilityLabel(model.t(en: "Add to Applications", es: "Sumar a Aplicaciones"))
                 }
             }
         }
@@ -223,6 +360,7 @@ struct AppDetailView: View {
                     .foregroundStyle(.white)
                 Text(helper)
                     .font(BWTypography.caption)
+                    .lineSpacing(BWTypography.captionLineSpacing)
                     .foregroundStyle(Color.white.opacity(0.55))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -234,14 +372,6 @@ struct AppDetailView: View {
                 .tint(BWTheme.crimson)
         }
         .padding(.vertical, 2)
-    }
-
-    private func humanProfileSubtitle(_ profile: PerformanceProfile) -> String {
-        switch profile {
-        case .powerSaver: return "Ahorra batería y mantiene la Mac más fresca."
-        case .balanced: return "Equilibrio entre fluidez y batería."
-        case .maximum: return "Máxima fluidez por defecto para juegos exigentes."
-        }
     }
 
     private var profileBinding: Binding<PerformanceProfile> {

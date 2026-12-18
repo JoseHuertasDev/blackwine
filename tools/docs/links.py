@@ -26,7 +26,7 @@ Exits 0 if no findings, 1 if any, 2 on invalid usage. Read-only; modifies nothin
 """
 import os, re, subprocess, sys
 
-PATH_PREFIXES = ("docs/", "tools/", "app/", "scripts/", "assets/", "tests/", ".claude/")
+PATH_PREFIXES = ("docs/", "tools/", "app/", "scripts/", "assets/", "tests/", ".claude/", ".github/")
 MARKDOWN_LINK = re.compile(r"\]\(([^)\s#]+)(?:#[^)]*)?\)")
 BACKTICK_PATH = re.compile(r"`([A-Za-z0-9_./\-]+)`")
 BACKTICK_DIR = re.compile(r"`([A-Za-z0-9_.\-][A-Za-z0-9_./\-]*/)`")
@@ -119,7 +119,7 @@ def check_map(tree):
     listed, ignored = set(), set()
     for line in structure_section(tree.read_many(["CLAUDE.md"])["CLAUDE.md"]):
         for target in BACKTICK_DIR.findall(line):
-            if target.startswith(("~", "/", ".")) and not target.startswith(".claude/"): continue
+            if target.startswith(("~", "/", ".")) and not target.startswith((".claude/", ".github/")): continue
             (ignored if IGNORED_MARK.search(line) else listed).add(target.rstrip("/"))
     if not listed:
         print("MAP-ERROR no folder paths in the '## Estructura' section of CLAUDE.md"); return 1

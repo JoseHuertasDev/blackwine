@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Build build/blackwine.app (native ARM64 macOS Swift 6 app, zero Rosetta 2, GPL-3.0).
+# Build build/BlackWine.app (native ARM64 macOS Swift 6 app, zero Rosetta 2, GPL-3.0).
 # Usage:
 #   zsh scripts/build-app.sh [debug|release] [--embed-runtime]
 set -euo pipefail
@@ -9,6 +9,28 @@ APP_PKG="$REPO_ROOT/app"
 CONFIG="release"
 EMBED_RUNTIME=0
 
+detect_sign_identity() {
+  if [[ "${BLACKWINE_ADHOC_SIGN:-0}" == "1" ]]; then
+    print -r -- "-"
+    return 0
+  fi
+  if [[ -n "${BLACKWINE_SIGN_IDENTITY:-}" ]]; then
+    print -r -- "$BLACKWINE_SIGN_IDENTITY"
+    return 0
+  fi
+  local detected
+  detected="$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' \
+    | head -n 1 || true)"
+  if [[ -n "$detected" ]]; then
+    print -r -- "$detected"
+  else
+    print -r -- "-"
+  fi
+}
+
+source "$REPO_ROOT/sources.lock"
+
 for arg in "$@"; do
   case "$arg" in
     debug|release) CONFIG="$arg" ;;
@@ -17,7 +39,7 @@ for arg in "$@"; do
   esac
 done
 
-echo "==> Building blackwine ($CONFIG, arm64-apple-macosx15.0)..."
+echo "==> Building BlackWine ($CONFIG, arm64-apple-macosx15.0)..."
 (
   cd "$APP_PKG"
   swift build -c "$CONFIG" --product blackwine --triple arm64-apple-macosx15.0
@@ -25,8 +47,8 @@ echo "==> Building blackwine ($CONFIG, arm64-apple-macosx15.0)..."
 )
 
 BIN_DIR="$(cd "$APP_PKG" && swift build -c "$CONFIG" --triple arm64-apple-macosx15.0 --show-bin-path)"
-OUT_APP="$REPO_ROOT/build/blackwine.app"
-rm -rf "$OUT_APP"
+OUT_APP="$REPO_ROOT/build/BlackWine.app"
+rm -rf "$REPO_ROOT/build/blackwine.app" "$OUT_APP"
 mkdir -p "$OUT_APP/Contents/MacOS" "$OUT_APP/Contents/Resources"
 
 cp "$BIN_DIR/blackwine" "$OUT_APP/Contents/MacOS/blackwine"
@@ -159,20 +181,29 @@ cat > "$OUT_APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>blackwine</string>
-  <key>CFBundleDisplayName</key><string>blackwine</string>
+  <key>CFBundleName</key><string>BlackWine</string>
+  <key>CFBundleDisplayName</key><string>BlackWine</string>
   <key>CFBundleIdentifier</key><string>io.blackwine.app</string>
   <key>CFBundleExecutable</key><string>blackwine</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>es</string>
+  </array>
   <key>CFBundleShortVersionString</key><string>$SHORT_VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
-  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>LSMinimumSystemVersion</key><string>27.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>LSMultipleInstancesProhibited</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
-  <key>NSHumanReadableCopyright</key><string>blackwine contributors (GNU GPL-3.0)</string>
+  <key>NSHumanReadableCopyright</key><string>BlackWine contributors (GNU GPL-3.0)</string>
+  <key>BlackWineWineCommit</key><string>${WINE_COMMIT:-}</string>
+  <key>BlackWineFEXCommit</key><string>${FEX_COMMIT:-}</string>
+  <key>BlackWineMullionCommit</key><string>${MULLION_COMMIT:-}</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
@@ -255,17 +286,226 @@ cat > "$OUT_APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+if [[ -n "${BLACKWINE_COMPONENTS_URL:-}" ]]; then
+  plutil -replace BlackWineComponentsURL -string "$BLACKWINE_COMPONENTS_URL" "$OUT_APP/Contents/Info.plist"
+fi
+if [[ -n "${BLACKWINE_UPDATE_FEED_URL:-}" ]]; then
+  plutil -replace BlackWineUpdateFeedURL -string "$BLACKWINE_UPDATE_FEED_URL" "$OUT_APP/Contents/Info.plist"
+fi
+if [[ -n "${BLACKWINE_TELEMETRY_URL:-}" ]]; then
+  plutil -replace BlackWineTelemetryURL -string "$BLACKWINE_TELEMETRY_URL" "$OUT_APP/Contents/Info.plist"
+fi
+if [[ -n "${BLACKWINE_SPONSORS_URL:-}" ]]; then
+  plutil -replace BlackWineSponsorsURL -string "$BLACKWINE_SPONSORS_URL" "$OUT_APP/Contents/Info.plist"
+fi
+
+IDENTITY="$(detect_sign_identity)"
+BLACKWINE_LOADER_PROFILE="${BLACKWINE_LOADER_PROFILE:-$HOME/.blackwine/signing/blackwine-loader.provisionprofile}"
+TEMP_FILES=()
+cleanup_temps() {
+  for f in "${TEMP_FILES[@]}"; do
+    [[ -n "$f" ]] && rm -f "$f"
+  done
+}
+trap cleanup_temps EXIT
+
 if [[ "$EMBED_RUNTIME" == "1" ]]; then
   RUNTIME_SRC="${BLACKWINE_RUNTIME:-$HOME/.blackwine/runtime}"
-  if [[ ! -x "$RUNTIME_SRC/bin/wine" ]]; then
-    echo "error: --embed-runtime solicitado pero no se encontró $RUNTIME_SRC/bin/wine" >&2
+  if [[ ! -x "$RUNTIME_SRC/bin/wine" && ! -x "$RUNTIME_SRC/lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine" ]]; then
+    echo "error: --embed-runtime requested but neither $RUNTIME_SRC/bin/wine nor $RUNTIME_SRC/lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine was found" >&2
     exit 1
   fi
   echo "==> Embedding ARM64 runtime from $RUNTIME_SRC..."
-  ditto "$RUNTIME_SRC" "$OUT_APP/Contents/Resources/runtime"
-  zsh "$REPO_ROOT/scripts/bundle-runtime-libs.sh" "$OUT_APP/Contents/Resources/runtime"
+  EMB_RT="$OUT_APP/Contents/Resources/runtime"
+  EMB_UNIX="$EMB_RT/lib/wine/aarch64-unix"
+  ditto "$RUNTIME_SRC" "$EMB_RT"
+
+  echo "==> Slimming headers, static archives, and build-time dev tools..."
+  rm -rf "$EMB_RT/include"
+  find "$EMB_RT" \( -name '*.a' -o -name '*.la' \) -delete
+  for devtool in widl wmc wrc winebuild winedump winegcc wineg++ winecpp winemaker function_grep.pl; do
+    rm -f "$EMB_RT/bin/$devtool"
+  done
+
+  zsh "$REPO_ROOT/scripts/bundle-runtime-libs.sh" "$EMB_RT"
+
+  echo "==> Stripping debug symbols safely..."
+  for bin in "$EMB_RT/lib"/*.dylib(N) "$EMB_RT/lib/frame-gen"/*.dylib(N) "$EMB_UNIX"/*.so(N); do
+    strip -S "$bin" >/dev/null 2>&1 || true
+  done
+
+  MINGW_DIR="${MINGW:-$HOME/.blackwine/toolchain/llvm-mingw-$LLVM_MINGW_VERSION-ucrt-macos-universal}"
+  if [[ -x "$MINGW_DIR/bin/llvm-strip" ]]; then
+    for pe_dir in "$EMB_RT/lib/wine/aarch64-windows" "$EMB_RT/lib/wine/i386-windows"; do
+      [[ -d "$pe_dir" ]] || continue
+      for pe in "$pe_dir"/*.dll(N) "$pe_dir"/*.exe(N); do
+        case "${pe:t}" in
+          # Preserve FEX PE metadata and offline compiler resources.
+          libarm64ecfex.dll|libwow64fex.dll|FEXOfflineCompiler*.exe) continue ;;
+        esac
+        "$MINGW_DIR/bin/llvm-strip" --strip-debug "$pe" >/dev/null 2>&1 || true
+      done
+    done
+  else
+    echo "warn: $MINGW_DIR/bin/llvm-strip not found; skipping PE debug strip" >&2
+  fi
+
+  echo "==> Copying licenses and generating SOURCES.md..."
+  LIC_DIR="$EMB_RT/licenses"
+  SRC_ROOT="${BW_SRC:-$HOME/.blackwine/src}"
+  mkdir -p "$LIC_DIR"
+  cp -f "$APP_PKG/LICENSE" "$LIC_DIR/LICENSE"
+  cp -f "$APP_PKG/NOTICE.md" "$LIC_DIR/NOTICE.md"
+
+  for comp in wine fex mullion alloy; do
+    comp_dir="$SRC_ROOT/$comp"
+    [[ -d "$comp_dir" ]] || continue
+    lic_files=("$comp_dir"/(LICENSE*|COPYING*|LICENCE*)(N-.))
+    if [[ ${#lic_files[@]} -gt 0 ]]; then
+      mkdir -p "$LIC_DIR/$comp"
+      cp -L "${lic_files[@]}" "$LIC_DIR/$comp/"
+    fi
+    if [[ -d "$comp_dir/LICENSES" ]]; then
+      mkdir -p "$LIC_DIR/$comp/LICENSES"
+      cp -RL "$comp_dir/LICENSES/"* "$LIC_DIR/$comp/LICENSES/" 2>/dev/null || true
+    fi
+  done
+
+  cat > "$EMB_RT/SOURCES.md" <<SOURCES
+# BlackWine Runtime Source Offer & Pinned Commits
+
+This embedded BlackWine runtime ($SHORT_VERSION, macOS ARM64) contains free and open-source software components.
+In accordance with the GNU GPL v3.0 and GNU LGPL v2.1+ licenses, full corresponding source code is published
+at the pinned branches and commits below (matching \`sources.lock\`):
+
+- **BlackWine Application & Packaging** (GPL-3.0-or-later)
+  - Repository: https://github.com/JoseHuertasDev/blackwine
+- **Wine 12+ ARM64 / ARM64EC / WoW64** (LGPL-2.1-or-later)
+  - Fork: $WINE_FORK_HTTPS (branch \`$WINE_BRANCH\`, commit \`$WINE_COMMIT\`)
+  - Upstream: $WINE_UPSTREAM
+- **FEX ARM64EC / WoW64 x86/x64 Translator** (MIT)
+  - Fork: $FEX_FORK_HTTPS (branch \`$FEX_BRANCH\`, commit \`$FEX_COMMIT\`)
+  - Upstream: $FEX_UPSTREAM
+- **Mullion / DXMT DirectX 10/11/12 -> Metal Engine** (LGPL-2.1-or-later)
+  - Fork: $MULLION_FORK_HTTPS (branch \`$MULLION_BRANCH\`, commit \`$MULLION_COMMIT\`)
+  - Upstream: $MULLION_UPSTREAM
+- **Alloy Frame Generation Helper** (GPL-3.0)
+  - Upstream: $ALLOY_UPSTREAM (tag/branch \`$ALLOY_BRANCH\`, commit \`$ALLOY_COMMIT\`)
+- **Wine Mono** ($WINE_MONO_VERSION, LGPL/MIT/BSD)
+  - Archive: $WINE_MONO_URL (SHA-256: \`$WINE_MONO_SHA256\`)
+
+Full license texts are bundled under \`licenses/\`.
+SOURCES
+
   ENT="$(mktemp -t bw-ent).plist"
-  cat > "$ENT" <<'ENTPLIST'
+  TEMP_FILES+=("$ENT")
+
+  if [[ "$IDENTITY" != "-" && -f "$BLACKWINE_LOADER_PROFILE" ]]; then
+    echo "==> Wrapping & signing embedded Wine Loader with identity: $IDENTITY"
+    PROFILE_PLIST="$(mktemp -t bw-profile).plist"
+    TEMP_FILES+=("$PROFILE_PLIST")
+    security cms -D -i "$BLACKWINE_LOADER_PROFILE" > "$PROFILE_PLIST" 2>/dev/null
+    APP_ID="$(plutil -extract 'Entitlements.com\.apple\.application-identifier' raw "$PROFILE_PLIST")"
+    TEAM_ID="$(plutil -extract 'Entitlements.com\.apple\.developer\.team-identifier' raw "$PROFILE_PLIST")"
+    if [[ -z "$APP_ID" || -z "$TEAM_ID" ]]; then
+      echo "error: failed to extract application-identifier/team-identifier from $BLACKWINE_LOADER_PROFILE" >&2
+      exit 1
+    fi
+
+    EMB_WINE_APP="$EMB_UNIX/wine.app"
+    mkdir -p "$EMB_WINE_APP/Contents/MacOS"
+    if [[ -f "$EMB_UNIX/wine" && ! -L "$EMB_UNIX/wine" ]]; then
+      cp -f "$EMB_UNIX/wine" "$EMB_WINE_APP/Contents/MacOS/wine"
+      rm -f "$EMB_UNIX/wine"
+      ln -s "wine.app/Contents/MacOS/wine" "$EMB_UNIX/wine"
+    elif [[ ! -f "$EMB_WINE_APP/Contents/MacOS/wine" ]]; then
+      FALLBACK_ORIG="${BW_HOME:-$HOME/.blackwine}/build/wine-loader-orig"
+      if [[ -f "$FALLBACK_ORIG" ]]; then
+        cp -f "$FALLBACK_ORIG" "$EMB_WINE_APP/Contents/MacOS/wine"
+      else
+        echo "error: embedded Wine ARM64 loader missing at $EMB_UNIX/wine and $EMB_WINE_APP/Contents/MacOS/wine" >&2
+        exit 1
+      fi
+    fi
+    chmod 755 "$EMB_WINE_APP/Contents/MacOS/wine"
+    cp -f "$BLACKWINE_LOADER_PROFILE" "$EMB_WINE_APP/Contents/embedded.provisionprofile"
+    chmod 644 "$EMB_WINE_APP/Contents/embedded.provisionprofile"
+
+    cat > "$EMB_WINE_APP/Contents/Info.plist" <<'LOADERPLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key>
+  <string>io.blackwine.loader</string>
+  <key>CFBundleName</key>
+  <string>BlackWine Loader</string>
+  <key>CFBundleExecutable</key>
+  <string>wine</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>12.0</string>
+  <key>CFBundleVersion</key>
+  <string>12.0</string>
+  <key>NSPrincipalClass</key>
+  <string>WineApplication</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.games</string>
+  <key>LSSupportsGameMode</key>
+  <true/>
+  <key>GCSupportsGameMode</key>
+  <true/>
+  <key>LSUIElement</key>
+  <string>1</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>27.0</string>
+</dict>
+</plist>
+LOADERPLIST
+
+    cat > "$ENT" <<ENTPLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.application-identifier</key><string>${APP_ID}</string>
+  <key>com.apple.developer.team-identifier</key><string>${TEAM_ID}</string>
+  <key>com.apple.developer.cross-architecture-support</key><true/>
+  <key>com.apple.security.cs.allow-jit</key><true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
+  <key>com.apple.security.cs.disable-library-validation</key><true/>
+  <key>com.apple.security.cs.allow-dyld-environment-variables</key><true/>
+</dict>
+</plist>
+ENTPLIST
+
+    for lib in "$EMB_RT/lib/"*.dylib(N) "$EMB_RT/lib/frame-gen/"*.dylib(N) "$EMB_UNIX/"*.so(N) "$EMB_UNIX/"*.dylib(N); do
+      if [[ -f "$lib" && ! -L "$lib" ]]; then
+        codesign --force --options runtime --timestamp --sign "$IDENTITY" "$lib"
+      fi
+    done
+    if [[ -f "$EMB_RT/bin/wineserver" && ! -L "$EMB_RT/bin/wineserver" ]]; then
+      codesign --force --options runtime --timestamp --sign "$IDENTITY" "$EMB_RT/bin/wineserver"
+    fi
+    for tool in "$EMB_RT/bin/"*(N); do
+      [[ "$tool" == "$EMB_RT/bin/wine" || "$tool" == "$EMB_RT/bin/wineserver" ]] && continue
+      if [[ -f "$tool" && ! -L "$tool" ]] && file -b "$tool" 2>/dev/null | grep -q "Mach-O"; then
+        codesign --force --options runtime --timestamp --sign "$IDENTITY" "$tool"
+      fi
+    done
+
+    codesign --force --options runtime --timestamp --sign "$IDENTITY" --entitlements "$ENT" "$EMB_WINE_APP"
+    codesign --verify --deep --strict "$EMB_WINE_APP"
+
+    if [[ ! -L "$EMB_RT/bin/wine" || "$(readlink "$EMB_RT/bin/wine" 2>/dev/null || true)" != "../lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine" ]]; then
+      TMP_LINK="$EMB_RT/bin/.wine.symlink.$$"
+      rm -f "$TMP_LINK"
+      ln -s "../lib/wine/aarch64-unix/wine.app/Contents/MacOS/wine" "$TMP_LINK"
+      mv -f "$TMP_LINK" "$EMB_RT/bin/wine"
+    fi
+  else
+    cat > "$ENT" <<'ENTPLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -277,14 +517,58 @@ if [[ "$EMBED_RUNTIME" == "1" ]]; then
 </dict>
 </plist>
 ENTPLIST
-  for loader in "$OUT_APP/Contents/Resources/runtime/bin/wine" "$OUT_APP/Contents/Resources/runtime/lib/wine/aarch64-unix/wine"; do
-    if [[ -f "$loader" && ! -L "$loader" ]]; then
-      codesign --force --sign - --entitlements "$ENT" "$loader"
+    for lib in "$EMB_RT/lib/"*.dylib(N) "$EMB_RT/lib/frame-gen/"*.dylib(N) "$EMB_UNIX/"*.so(N) "$EMB_UNIX/"*.dylib(N); do
+      if [[ -f "$lib" && ! -L "$lib" ]]; then
+        codesign --force --sign - "$lib"
+      fi
+    done
+    if [[ -f "$EMB_RT/bin/wineserver" && ! -L "$EMB_RT/bin/wineserver" ]]; then
+      codesign --force --sign - "$EMB_RT/bin/wineserver"
     fi
-  done
-  rm -f "$ENT"
+    if [[ -d "$EMB_UNIX/wine.app" ]]; then
+      codesign --force --sign - --entitlements "$ENT" "$EMB_UNIX/wine.app"
+    fi
+    for loader in "$EMB_RT/bin/wine" "$EMB_UNIX/wine"; do
+      if [[ -f "$loader" && ! -L "$loader" ]]; then
+        codesign --force --sign - --entitlements "$ENT" "$loader"
+      fi
+    done
+  fi
+
+  echo "==> Verifying zero /opt/homebrew, /usr/local, or /Users references in embedded runtime..."
+  HB="${HOMEBREW_PREFIX:-/opt/homebrew}"
+  BAD_REFS="$(
+    {
+      find "$EMB_RT/lib" -type f \( -name '*.dylib' -o -name '*.so' \) -print0
+      if [[ -f "$EMB_RT/bin/wineserver" && ! -L "$EMB_RT/bin/wineserver" ]]; then
+        printf '%s\0' "$EMB_RT/bin/wineserver"
+      fi
+      if [[ -f "$EMB_UNIX/wine.app/Contents/MacOS/wine" ]]; then
+        printf '%s\0' "$EMB_UNIX/wine.app/Contents/MacOS/wine"
+      elif [[ -f "$EMB_UNIX/wine" && ! -L "$EMB_UNIX/wine" ]]; then
+        printf '%s\0' "$EMB_UNIX/wine"
+      fi
+    } | xargs -0 otool -L 2>/dev/null | grep -E '^\t' | grep -E "(/opt/homebrew/|${HB}/|/Users/|/usr/local/)" || true
+  )"
+  if [[ -n "$BAD_REFS" ]]; then
+    echo "error: non-portable Mach-O references remain in embedded runtime:" >&2
+    echo "$BAD_REFS" >&2
+    exit 1
+  fi
 fi
 
-codesign --force --sign - "$OUT_APP"
+if [[ "$IDENTITY" != "-" ]]; then
+  echo "==> Signing $OUT_APP with identity: $IDENTITY"
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" "$OUT_APP/Contents/MacOS/blackwinectl"
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" "$OUT_APP/Contents/MacOS/blackwine"
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" "$OUT_APP"
+else
+  echo "==> Ad-hoc signing $OUT_APP"
+  codesign --force --sign - "$OUT_APP/Contents/MacOS/blackwinectl"
+  codesign --force --sign - "$OUT_APP/Contents/MacOS/blackwine"
+  codesign --force --sign - "$OUT_APP"
+fi
+
+codesign --verify --deep --strict --verbose=2 "$OUT_APP"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$OUT_APP" >/dev/null 2>&1 || true
 echo "==> Built $OUT_APP (arm64-only, zero Rosetta)"

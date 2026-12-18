@@ -977,9 +977,23 @@ struct BlackwineCoreTests {
             try? FileManager.default.removeItem(at: otherPrefix)
         }
 
+        // Compile a tiny non-platform helper so KERN_PROCARGS2 exposes envp even with SIP enabled
+        // (macOS strips envp from /bin/sleep and /bin/sh when SIP is active).
+        let helperURL = uniquePrefix.appendingPathComponent("bw-sleep")
+        let cc = Process()
+        cc.executableURL = URL(fileURLWithPath: "/usr/bin/cc")
+        cc.arguments = ["-x", "c", "-", "-o", helperURL.path]
+        let srcPipe = Pipe()
+        cc.standardInput = srcPipe
+        try cc.run()
+        srcPipe.fileHandleForWriting.write(Data("#include <unistd.h>\nint main(void){sleep(30);return 0;}\n".utf8))
+        try srcPipe.fileHandleForWriting.close()
+        cc.waitUntilExit()
+        #expect(cc.terminationStatus == 0)
+
         let targetProc = Process()
-        targetProc.executableURL = URL(fileURLWithPath: "/bin/sleep")
-        targetProc.arguments = ["30"]
+        targetProc.executableURL = helperURL
+        targetProc.arguments = []
         var targetEnv = ProcessInfo.processInfo.environment
         targetEnv["WINEPREFIX"] = uniquePrefix.path
         targetProc.environment = targetEnv
@@ -988,8 +1002,8 @@ struct BlackwineCoreTests {
 
         // Spawn a second process whose argv mentions uniquePrefix but whose WINEPREFIX is otherPrefix.
         let decoyProc = Process()
-        decoyProc.executableURL = URL(fileURLWithPath: "/bin/sh")
-        decoyProc.arguments = ["-c", "sleep 30", "WINEPREFIX=\(uniquePrefix.path)"]
+        decoyProc.executableURL = helperURL
+        decoyProc.arguments = ["WINEPREFIX=\(uniquePrefix.path)"]
         var decoyEnv = ProcessInfo.processInfo.environment
         decoyEnv["WINEPREFIX"] = otherPrefix.path
         decoyProc.environment = decoyEnv

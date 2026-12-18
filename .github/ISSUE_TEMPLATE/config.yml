@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report
+    url: https://github.com/JoseHuertasDev/blackwine/security/advisories/new
+    about: Report security issues privately instead of filing a public issue.

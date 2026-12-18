@@ -1,0 +1,45 @@
+name: Game / App Compatibility Report
+description: Share how a Windows game or app runs on BlackWine
+title: "[Compat]: "
+labels: ["compatibility"]
+body:
+  - type: input
+    id: app_name
+    attributes:
+      label: Game or App Name
+      placeholder: "Marvel's Spider-Man Remastered"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: BlackWine Version & Hardware
+      placeholder: "1.0.0 on Apple M1 16 GB, macOS 27.2.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: rating
+    attributes:
+      label: Result
+      options:
+        - Playable (runs smoothly)
+        - Runs with issues (glitches, low FPS, occasional crash)
+        - Installs only (does not launch)
+        - Fails to launch
+    validations:
+      required: true
+  - type: dropdown
+    id: source
+    attributes:
+      label: How You Added It
+      options:
+        - Existing game folder (drag & drop / folder picker)
+        - .exe or .msi installer
+        - Store launcher (Steam / EA App / etc.)
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes & Graphics Settings
+      description: Mention resolution, MetalFX / Frame Gen toggles, average FPS, or any error shown.

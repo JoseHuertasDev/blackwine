@@ -7,17 +7,34 @@ import SwiftUI
 struct LibraryView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @FocusState private var isSearchFocused: Bool
 
     private let columns = [
         GridItem(.adaptive(minimum: 158, maximum: 184), spacing: 24)
     ]
+
+    private var shouldShowAttentionBanner: Bool {
+        if model.systemReport.isBlocked {
+            return true
+        }
+        if model.hasCompletedInitialRuntimeCheck && model.runtime == nil && !model.isDownloadingRuntime {
+            return true
+        }
+        #if DEBUG
+        if let probe = model.entitlementProbe, !probe.isOK {
+            return true
+        }
+        #endif
+        return false
+    }
 
     var body: some View {
         HSplitView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     HStack(alignment: .center, spacing: 16) {
-                        Text(model.section.pageTitle)
+                        Text(model.section.pageTitle(language: model.resolvedLanguage))
                             .font(BWTypography.display)
                             .tracking(BWTypography.displayTracking)
                             .foregroundStyle(.white)
@@ -27,7 +44,7 @@ struct LibraryView: View {
                         }
                     }
 
-                    if !model.isSystemReady, model.entitlementProbe != nil {
+                    if shouldShowAttentionBanner {
                         attentionBanner
                     }
 
@@ -42,6 +59,8 @@ struct LibraryView: View {
                             ForEach(model.filteredApps) { app in
                                 AppTile(
                                     app: app,
+                                    runningLabel: model.t(en: "Running", es: "En ejecución"),
+                                    openHelpText: model.t(en: "Open \(app.name)", es: "Abrir \(app.name)"),
                                     isSelected: model.selectedAppID == app.id,
                                     isRunning: model.launchStates[app.id]?.isRunning == true,
                                     onSelect: {
@@ -70,20 +89,34 @@ struct LibraryView: View {
     }
 
     private var attentionBanner: some View {
-        BWSurfaceCard(glowTint: BWTheme.warnAmber) {
+        let blockedItem = model.systemReport.items.first { $0.status == .blocked }
+        let title: String
+        let subtitle: String
+        if let blockedItem {
+            title = blockedItem.title
+            subtitle = blockedItem.detail
+        } else if model.runtime == nil {
+            title = model.t(en: "Engine not installed", es: "Falta el motor")
+            subtitle = model.t(en: "Open Settings to install it.", es: "Abrí Ajustes para instalarlo.")
+        } else {
+            title = model.t(en: "Needs setup", es: "Falta configurar")
+            subtitle = model.t(en: "Check engine status in Settings.", es: "Revisá el motor en Ajustes.")
+        }
+
+        return BWSurfaceCard(glowTint: BWTheme.warnAmber) {
             HStack(spacing: 12) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 18))
                     .foregroundStyle(BWTheme.warnAmber)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Falta completar un paso en tu Mac")
+                    Text(title)
                         .font(BWTypography.headline)
-                    Text("Abrí Ajustes para ver cómo habilitarlo en un momento.")
+                    Text(subtitle)
                         .font(BWTypography.subheadline)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Ver en Ajustes") {
+                Button(model.t(en: "Open Settings", es: "Ver en Ajustes")) {
                     model.section = .settings
                 }
                 .buttonStyle(BWPressButtonStyle(variant: .secondary))
@@ -93,73 +126,144 @@ struct LibraryView: View {
     }
 
     private var emptyState: some View {
-        BWSurfaceCard(emphasis: .elevated) {
-            VStack(spacing: 16) {
-                BWBrandMark(size: 48)
+        VStack(spacing: 22) {
+            VStack(spacing: 12) {
+                BWBrandMark(size: 44)
                     .shadow(color: BWTheme.wine.opacity(0.35), radius: 14, y: 4)
-                VStack(spacing: 6) {
-                    Text("Tu biblioteca está vacía")
-                        .font(BWTypography.title)
-                        .tracking(BWTypography.titleTracking)
-                        .foregroundStyle(.white)
-                    Text("Abrí cualquier programa o juego de Windows con doble clic desde Finder, o arrastrá el archivo acá.")
-                        .font(BWTypography.body)
-                        .foregroundStyle(Color.white.opacity(0.65))
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 420)
-                }
-                Button {
-                    model.openFilePicker()
-                } label: {
-                    Label("Instalar programa…", systemImage: "plus")
-                }
-                .buttonStyle(BWPressButtonStyle(variant: .primary))
-                .padding(.top, 2)
+                Text(model.t(en: "No games or apps yet", es: "Todavía no agregaste nada"))
+                    .font(BWTypography.title)
+                    .tracking(BWTypography.titleTracking)
+                    .foregroundStyle(.white)
+                Text(model.t(
+                    en: "Drop a game folder or installer here, or choose one below.",
+                    es: "Arrastrá una carpeta o un instalador acá, o elegí abajo."
+                ))
+                .font(BWTypography.body)
+                .lineSpacing(BWTypography.bodyLineSpacing)
+                .foregroundStyle(Color.white.opacity(0.66))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 480)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 48)
-            .padding(.horizontal, 24)
+            .padding(.top, 12)
+
+            HStack(alignment: .top, spacing: 16) {
+                emptyOptionCard(
+                    symbol: "folder.badge.plus",
+                    title: model.t(en: "Add installed game or app", es: "Agregar juego o app ya instalada"),
+                    subtitle: model.t(
+                        en: "Pick a folder or .exe you already have. Your files stay untouched.",
+                        es: "Elegí una carpeta o .exe que ya tengas. Tus archivos no se mueven."
+                    ),
+                    buttonTitle: model.t(en: "Choose Folder or .exe…", es: "Elegir carpeta o .exe…"),
+                    variant: .primary,
+                    action: { model.openExistingGamePicker() }
+                )
+
+                emptyOptionCard(
+                    symbol: "shippingbox.fill",
+                    title: model.t(en: "Install from file", es: "Instalar desde archivo"),
+                    subtitle: model.t(
+                        en: "Run a .exe or .msi installer, or double-click it in Finder.",
+                        es: "Corré un instalador .exe o .msi, o hacé doble clic desde Finder."
+                    ),
+                    buttonTitle: model.t(en: "Choose Installer…", es: "Elegir instalador…"),
+                    variant: .secondary,
+                    action: { model.openInstallerPicker() }
+                )
+            }
+            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.top, 8)
+    }
+
+    private func emptyOptionCard(
+        symbol: String,
+        title: String,
+        subtitle: String,
+        buttonTitle: String,
+        variant: BWPressButtonStyle.Variant,
+        action: @escaping () -> Void
+    ) -> some View {
+        BWSurfaceCard(emphasis: .elevated) {
+            VStack(alignment: .leading, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(BWTheme.crimson.opacity(0.16))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: symbol)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(BWTheme.emberBright)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(BWTypography.headline)
+                        .foregroundStyle(.white)
+                    Text(subtitle)
+                        .font(BWTypography.subheadline)
+                        .lineSpacing(BWTypography.subheadlineLineSpacing)
+                        .foregroundStyle(Color.white.opacity(0.65))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 4)
+
+                Button(buttonTitle, action: action)
+                    .buttonStyle(BWPressButtonStyle(variant: variant, fillsWidth: true))
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        }
     }
 
     private var librarySearchField: some View {
         HStack(spacing: 7) {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.white.opacity(0.48))
-            TextField("Buscar", text: $model.searchQuery)
+                .foregroundStyle(isSearchFocused ? Color.white.opacity(0.75) : Color.white.opacity(0.48))
+            TextField(model.t(en: "Search", es: "Buscar"), text: $model.searchQuery)
                 .textFieldStyle(.plain)
                 .font(BWTypography.body)
                 .foregroundStyle(.white)
+                .focused($isSearchFocused)
             if !model.searchQuery.isEmpty {
                 Button {
                     model.searchQuery = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 12))
-                        .foregroundStyle(Color.white.opacity(0.45))
+                        .foregroundStyle(Color.white.opacity(0.55))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BWIconCircleButtonStyle(size: 18, subtle: true))
+                .accessibilityLabel(model.t(en: "Clear search", es: "Limpiar búsqueda"))
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .frame(width: 200)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        .background(Color.white.opacity(isSearchFocused ? 0.09 : 0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.75)
+                .strokeBorder(
+                    isSearchFocused
+                        ? BWTheme.crimson.opacity(contrast == .increased ? 0.95 : 0.75)
+                        : Color.white.opacity(contrast == .increased ? 0.28 : 0.10),
+                    lineWidth: (isSearchFocused || contrast == .increased) ? 1.25 : 0.75
+                )
         )
+        .animation(BWMotion.hover(reduceMotion: reduceMotion), value: isSearchFocused)
     }
 
     private var noSearchResults: some View {
         BWSurfaceCard {
             VStack(spacing: 10) {
-                Text("No encontramos «\(model.searchQuery)»")
-                    .font(BWTypography.headline)
-                    .foregroundStyle(.white)
-                Button("Mostrar todas") {
+                Text(model.t(
+                    en: "No matches for \"\(model.searchQuery)\"",
+                    es: "No encontramos «\(model.searchQuery)»"
+                ))
+                .font(BWTypography.headline)
+                .foregroundStyle(.white)
+                Button(model.t(en: "Show All", es: "Mostrar todas")) {
                     model.searchQuery = ""
                 }
                 .buttonStyle(BWPressButtonStyle(variant: .secondary))
@@ -173,6 +277,8 @@ struct LibraryView: View {
 /// Icon-first macOS game & app tile: big 92pt icon on an atmospheric squircle with title underneath and hover launch.
 private struct AppTile: View {
     let app: WindowsApp
+    let runningLabel: String
+    let openHelpText: String
     let isSelected: Bool
     let isRunning: Bool
     let onSelect: () -> Void
@@ -180,6 +286,7 @@ private struct AppTile: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var isPressed = false
     @State private var isHovered = false
 
@@ -192,7 +299,7 @@ private struct AppTile: View {
             ZStack {
                 BWTheme.obsidianElevated
 
-                if !reduceTransparency, let pngPath = app.iconPNGPath, let img = NSImage(contentsOf: pngPath) {
+                if !reduceTransparency, let img = BWIconImageCache.image(for: app.iconPNGPath) {
                     Image(nsImage: img)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
@@ -201,7 +308,7 @@ private struct AppTile: View {
                         .opacity(isHovered ? 0.52 : 0.36)
                 } else {
                     RadialGradient(
-                        colors: [aura.primary.opacity(0.32), .clear],
+                        colors: [aura.primary.opacity(reduceTransparency ? 0.18 : 0.32), .clear],
                         center: .center,
                         startRadius: 8,
                         endRadius: 96
@@ -226,14 +333,14 @@ private struct AppTile: View {
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .strokeBorder(
                         isSelected
-                            ? Color.white.opacity(0.75)
-                            : Color.white.opacity(isHovered ? 0.26 : 0.10),
-                        lineWidth: isSelected ? 2.0 : 0.75
+                            ? Color.white.opacity(contrast == .increased ? 0.92 : 0.75)
+                            : Color.white.opacity(contrast == .increased ? (isHovered ? 0.44 : 0.28) : (isHovered ? 0.26 : 0.10)),
+                        lineWidth: isSelected ? 2.0 : (contrast == .increased ? 1.15 : 0.75)
                     )
             }
             .overlay(alignment: .topTrailing) {
                 if isRunning {
-                    BWStatusPill(text: "Abierta", tint: BWTheme.liveGreen, icon: "circle.fill", isPulsing: true)
+                    BWStatusPill(text: runningLabel, tint: BWTheme.liveGreen, icon: "circle.fill", isPulsing: true)
                         .padding(10)
                 }
             }
@@ -246,16 +353,13 @@ private struct AppTile: View {
                         Image(systemName: "play.fill")
                             .font(.system(size: 12, weight: .bold))
                             .foregroundStyle(.white)
-                            .frame(width: 32, height: 32)
-                            .background(.ultraThinMaterial, in: Circle())
-                            .overlay(Circle().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75))
-                            .shadow(color: .black.opacity(0.4), radius: 8, y: 3)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(BWIconCircleButtonStyle())
                     .padding(10)
                     .opacity(isHovered ? 1.0 : 0.0)
                     .scaleEffect(reduceMotion ? 1.0 : (isHovered ? 1.0 : 0.85))
-                    .help("Abrir \(app.name)")
+                    .allowsHitTesting(isHovered)
+                    .help(openHelpText)
                 }
             }
             .shadow(
@@ -287,7 +391,9 @@ private struct AppTile: View {
         }
         .simultaneousGesture(
             DragGesture(minimumDistance: 0)
-                .onChanged { _ in isPressed = true }
+                .onChanged { value in
+                    isPressed = hypot(value.translation.width, value.translation.height) <= 12
+                }
                 .onEnded { _ in isPressed = false }
         )
     }
@@ -299,7 +405,7 @@ struct AppIconThumbnail: View {
 
     var body: some View {
         Group {
-            if let pngPath, let img = NSImage(contentsOf: pngPath) {
+            if let img = BWIconImageCache.image(for: pngPath) {
                 Image(nsImage: img)
                     .resizable()
                     .interpolation(.high)

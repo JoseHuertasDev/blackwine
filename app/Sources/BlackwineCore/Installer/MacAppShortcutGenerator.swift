@@ -2,7 +2,7 @@
 
 import Foundation
 
-/// Generates lightweight macOS `.app` launcher bundles in `~/Applications/blackwine/<Name>.app`
+/// Generates lightweight macOS `.app` launcher bundles in `~/Applications/BlackWine/<Name>.app`
 /// so installed Windows apps appear in Finder, Spotlight, Launchpad, and Dock with their real PE icon.
 public enum MacAppShortcutGenerator {
     public struct GeneratedShortcut: Equatable, Sendable {
@@ -63,7 +63,7 @@ public enum MacAppShortcutGenerator {
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": "1.0",
             "CFBundleVersion": "1",
-            "LSMinimumSystemVersion": "15.0",
+            "LSMinimumSystemVersion": "27.0",
             "LSApplicationCategoryType": category,
             "NSHighResolutionCapable": true,
             "BlackwineAppID": app.id.uuidString,
@@ -102,6 +102,10 @@ public enum MacAppShortcutGenerator {
           exec '\(escapedExec)' --launch "$APP_ID" "$@"
         fi
         for CANDIDATE in \
+          "/Applications/BlackWine.app/Contents/MacOS/blackwinectl" \
+          "$HOME/Applications/BlackWine.app/Contents/MacOS/blackwinectl" \
+          "/Applications/BlackWine.app/Contents/MacOS/blackwine" \
+          "$HOME/Applications/BlackWine.app/Contents/MacOS/blackwine" \
           "/Applications/blackwine.app/Contents/MacOS/blackwinectl" \
           "$HOME/Applications/blackwine.app/Contents/MacOS/blackwinectl" \
           "/Applications/blackwine.app/Contents/MacOS/blackwine" \
@@ -110,7 +114,7 @@ public enum MacAppShortcutGenerator {
             exec "$CANDIDATE" --launch "$APP_ID" "$@"
           fi
         done
-        exec /usr/bin/open -a blackwine --args --launch "$APP_ID" "$@"
+        exec /usr/bin/open -a BlackWine --args --launch "$APP_ID" "$@"
         """
 
         let execURL = macOSDir.appendingPathComponent(slug)
@@ -140,10 +144,30 @@ public enum MacAppShortcutGenerator {
     }
 
     private static func resolveLauncherExecutable() -> String {
+        let fm = FileManager.default
         if let cli = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("blackwinectl"),
-           FileManager.default.isExecutableFile(atPath: cli.path) {
+           fm.isExecutableFile(atPath: cli.path) {
             return cli.path
         }
-        return Bundle.main.executablePath ?? "/Applications/blackwine.app/Contents/MacOS/blackwine"
+        if let exe = Bundle.main.executableURL,
+           exe.lastPathComponent == "blackwine" || exe.lastPathComponent == "blackwinectl",
+           fm.isExecutableFile(atPath: exe.path) {
+            return exe.path
+        }
+        let home = fm.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "/Applications/BlackWine.app/Contents/MacOS/blackwinectl",
+            "\(home)/Applications/BlackWine.app/Contents/MacOS/blackwinectl",
+            "/Applications/BlackWine.app/Contents/MacOS/blackwine",
+            "\(home)/Applications/BlackWine.app/Contents/MacOS/blackwine",
+            "/Applications/blackwine.app/Contents/MacOS/blackwinectl",
+            "\(home)/Applications/blackwine.app/Contents/MacOS/blackwinectl",
+            "/Applications/blackwine.app/Contents/MacOS/blackwine",
+            "\(home)/Applications/blackwine.app/Contents/MacOS/blackwine",
+        ]
+        if let found = candidates.first(where: { fm.isExecutableFile(atPath: $0) }) {
+            return found
+        }
+        return Bundle.main.executablePath ?? "/Applications/BlackWine.app/Contents/MacOS/blackwine"
     }
 }

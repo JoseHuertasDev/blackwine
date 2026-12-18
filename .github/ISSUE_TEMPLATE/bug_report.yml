@@ -1,0 +1,33 @@
+name: Bug Report
+description: Report a crash, installation problem, or bug in BlackWine.app
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: BlackWine Version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Mac Model, RAM, and macOS Version
+      placeholder: "MacBook Pro M1, 16 GB, macOS 27.2.1"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open BlackWine
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Console / Session Logs (Redacted)
+      description: Paste any crash message or log snippet. Remove usernames or tokens if copying manually.

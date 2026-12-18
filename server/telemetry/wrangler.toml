@@ -1,0 +1,14 @@
+name = "blackwine-telemetry"
+main = "worker.js"
+compatibility_date = "2025-09-01"
+
+[observability]
+enabled = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "blackwine-telemetry"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+# Add ADMIN_TOKEN as a Worker secret (never commit it here):
+#   npx wrangler secret put ADMIN_TOKEN

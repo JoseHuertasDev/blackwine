@@ -71,15 +71,22 @@ public enum AppleSiliconGeneration: String, Codable, Sendable, Equatable {
 public enum RuntimeSource: String, Codable, Sendable {
     case environment
     case bundled
+    case downloaded
     case devHome
     case custom
 
     public var displayName: String {
         switch self {
-        case .environment: return "BLACKWINE_RUNTIME"
-        case .bundled: return "Embebido en blackwine.app"
-        case .devHome: return "Local (~/.blackwine/runtime)"
-        case .custom: return "Personalizado"
+        case .environment:
+            return "BLACKWINE_RUNTIME"
+        case .bundled:
+            return L10n.t(en: "Bundled in BlackWine.app", es: "Incluido en BlackWine.app")
+        case .downloaded:
+            return L10n.t(en: "Downloaded by BlackWine", es: "Descargado en BlackWine")
+        case .devHome:
+            return L10n.t(en: "Local (~/.blackwine/runtime)", es: "Local (~/.blackwine/runtime)")
+        case .custom:
+            return L10n.t(en: "Custom folder", es: "Carpeta personalizada")
         }
     }
 }
@@ -97,11 +104,20 @@ public enum EntitlementProbeResult: Equatable, Sendable {
     public var summary: String {
         switch self {
         case .ok(let version):
-            return "Activo (Wine \(version), ARM64 nativo)"
+            return L10n.t(
+                en: "Active (Wine \(version), native ARM64)",
+                es: "Activo (Wine \(version), ARM64 nativo)"
+            )
         case .blockedByAMFI(let sig):
-            return "Bloqueado por macOS (señal \(sig)). En desarrollo local requiere `csrutil enable --without debug` o firma ad-hoc con `scripts/sign-local-loader.sh`."
+            return L10n.t(
+                en: "Blocked by macOS (signal \(sig)). Sign BlackWine Loader with Developer ID and provisioning profile (local dev: scripts/sign-local-loader.sh).",
+                es: "Bloqueado por macOS (señal \(sig)). Firmá BlackWine Loader con Developer ID y su provisioning profile (dev local: scripts/sign-local-loader.sh)."
+            )
         case .failed(let msg):
-            return "Error al sondear el loader: \(msg)"
+            return L10n.t(
+                en: "Could not probe BlackWine loader: \(msg)",
+                es: "Error al probar el cargador de BlackWine: \(msg)"
+            )
         }
     }
 }
@@ -173,7 +189,7 @@ public struct WineRuntime: Codable, Identifiable, Hashable, Sendable {
 
     public var isNativeArm64: Bool { architectures.contains(.arm64) }
     public var hasFEX: Bool { hasFEXArm64EC }
-    public var wineserver: URL { wineBinary.deletingLastPathComponent().appendingPathComponent("wineserver") }
+    public var wineserver: URL { root.appendingPathComponent("bin/wineserver") }
     public var aarch64UnixDir: URL { root.appendingPathComponent("lib/wine/aarch64-unix") }
     public var aarch64WindowsDir: URL { root.appendingPathComponent("lib/wine/aarch64-windows") }
     public var i386WindowsDir: URL { root.appendingPathComponent("lib/wine/i386-windows") }
@@ -181,7 +197,7 @@ public struct WineRuntime: Codable, Identifiable, Hashable, Sendable {
 
     public var displayName: String {
         let ver = version.map { "Wine \($0)" } ?? "Wine 12 ARM64"
-        return "blackwine Runtime · \(ver)"
+        return "BlackWine Runtime · \(ver)"
     }
 }
 

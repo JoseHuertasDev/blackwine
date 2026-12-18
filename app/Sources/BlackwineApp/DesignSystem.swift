@@ -82,6 +82,7 @@ enum BWTypography {
     static let body = Font.system(size: 13, weight: .regular, design: .default)
     static let subheadline = Font.system(size: 12, weight: .regular, design: .default)
     static let caption = Font.system(size: 11, weight: .medium, design: .default)
+    static let micro = Font.system(size: 10.5, weight: .regular, design: .default)
     static let eyebrow = Font.system(size: 10, weight: .bold, design: .default)
     static let mono = Font.system(size: 11.5, weight: .regular, design: .monospaced)
     static let monoMicro = Font.system(size: 9.5, weight: .semibold, design: .monospaced)
@@ -90,6 +91,39 @@ enum BWTypography {
     static let titleTracking: CGFloat = -0.28
     static let captionTracking: CGFloat = 0.22
     static let eyebrowTracking: CGFloat = 0.9
+
+    static let bodyLineSpacing: CGFloat = 3
+    static let subheadlineLineSpacing: CGFloat = 2.5
+    static let captionLineSpacing: CGFloat = 2
+}
+
+/// In-memory PNG icon cache on MainActor keyed by file path and modification date.
+@MainActor
+enum BWIconImageCache {
+    private struct Entry {
+        let modificationDate: Date?
+        let image: NSImage?
+    }
+
+    private static var cache: [String: Entry] = [:]
+    private static let maxEntries = 256
+
+    static func image(for pngPath: URL?) -> NSImage? {
+        guard let pngPath else { return nil }
+        let key = pngPath.path
+        let modDate = (try? pngPath.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+
+        if let existing = cache[key], existing.modificationDate == modDate {
+            return existing.image
+        }
+
+        let decoded = NSImage(contentsOf: pngPath)
+        if cache.count >= maxEntries {
+            cache.removeAll(keepingCapacity: true)
+        }
+        cache[key] = Entry(modificationDate: modDate, image: decoded)
+        return decoded
+    }
 }
 
 /// Dominant-color aura extracted from an app or game icon, cached in memory on MainActor.
@@ -100,7 +134,12 @@ struct BWIconAura: Equatable, Sendable {
 
 @MainActor
 enum BWIconPaletteCache {
-    private static var cache: [String: BWIconAura] = [:]
+    private struct CacheEntry {
+        let modificationDate: Date?
+        let aura: BWIconAura
+    }
+
+    private static var cache: [String: CacheEntry] = [:]
 
     private struct HueBucket {
         var count: Int = 0
@@ -117,15 +156,16 @@ enum BWIconPaletteCache {
 
         guard let pngPath else { return fallback }
         let key = pngPath.path
-        if let cached = cache[key] {
-            return cached
+        let modDate = (try? pngPath.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        if let cached = cache[key], cached.modificationDate == modDate {
+            return cached.aura
         }
-        guard let nsImage = NSImage(contentsOf: pngPath),
+        guard let nsImage = BWIconImageCache.image(for: pngPath),
               let extracted = extractVibrantColors(from: nsImage, kind: kind) else {
-            cache[key] = fallback
+            cache[key] = CacheEntry(modificationDate: modDate, aura: fallback)
             return fallback
         }
-        cache[key] = extracted
+        cache[key] = CacheEntry(modificationDate: modDate, aura: extracted)
         return extracted
     }
 
@@ -393,7 +433,7 @@ struct BWPressButtonStyle: ButtonStyle {
     }
 }
 
-/// Obsidian glass card surface with specular top highlight and optional accent glow.
+/// Clean single-layer obsidian surface card with crisp specular top edge and elevation shadow.
 struct BWSurfaceCard<Content: View>: View {
     var emphasis: Emphasis = .regular
     var cornerRadius: CGFloat = 14
@@ -408,27 +448,24 @@ struct BWSurfaceCard<Content: View>: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
+    private var surfaceFill: Color {
+        if reduceTransparency {
+            return BWTheme.obsidianElevated
+        }
+        return emphasis == .elevated ? BWTheme.obsidianElevated : BWTheme.obsidianCard
+    }
+
     var body: some View {
         content()
-            .background {
-                if reduceTransparency {
-                    BWTheme.obsidianElevated
-                } else {
-                    ZStack {
-                        BWTheme.obsidianElevated.opacity(emphasis == .elevated ? 0.84 : 0.72)
-                        Rectangle().fill(emphasis == .elevated ? .thinMaterial : .regularMaterial)
-                            .opacity(0.35)
-                    }
-                }
-            }
+            .background(surfaceFill)
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
                             colors: [
-                                (glowTint ?? Color.white).opacity(glowTint != nil ? 0.55 : 0.17),
-                                Color.white.opacity(contrast == .increased ? 0.22 : 0.07),
+                                glowTint?.opacity(0.55) ?? Color.white.opacity(contrast == .increased ? 0.28 : 0.14),
+                                Color.white.opacity(contrast == .increased ? 0.20 : 0.05),
                             ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -437,10 +474,234 @@ struct BWSurfaceCard<Content: View>: View {
                     )
             }
             .shadow(
-                color: (glowTint ?? .black).opacity(glowTint != nil ? 0.24 : 0.36),
+                color: (glowTint ?? .black).opacity(glowTint != nil ? 0.22 : (emphasis == .elevated ? 0.44 : 0.28)),
                 radius: emphasis == .elevated ? 18 : 10,
                 y: emphasis == .elevated ? 7 : 3
             )
+    }
+}
+
+/// Translucent `.ultraThinMaterial` chrome bar tinted with `obsidianElevated` for sheet headers/footers.
+struct BWSheetChromeBar<Content: View>: View {
+    enum Edge {
+        case top
+        case bottom
+    }
+
+    let edge: Edge
+    @ViewBuilder var content: () -> Content
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        content()
+            .background {
+                if reduceTransparency {
+                    BWTheme.obsidianElevated
+                } else {
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .overlay(BWTheme.obsidianElevated.opacity(0.72))
+                }
+            }
+            .overlay(alignment: edge == .top ? .bottom : .top) {
+                Rectangle()
+                    .fill(Color.white.opacity(contrast == .increased ? 0.22 : 0.07))
+                    .frame(height: contrast == .increased ? 1.0 : 0.5)
+            }
+    }
+}
+
+/// Soft vertical scroll edge fade mask so content glides cleanly into sheet chrome without hard clipping.
+struct BWScrollEdgeFade: ViewModifier {
+    var top: CGFloat = 24
+    var bottom: CGFloat = 24
+
+    func body(content: Content) -> some View {
+        content.mask {
+            VStack(spacing: 0) {
+                if top > 0 {
+                    LinearGradient(
+                        colors: [.clear, .black],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: top)
+                }
+                Color.black
+                if bottom > 0 {
+                    LinearGradient(
+                        colors: [.black, .clear],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: bottom)
+                }
+            }
+            .ignoresSafeArea()
+        }
+    }
+}
+
+extension View {
+    func bwScrollEdgeFade(top: CGFloat = 24, bottom: CGFloat = 24) -> some View {
+        modifier(BWScrollEdgeFade(top: top, bottom: bottom))
+    }
+}
+
+/// Sidebar row button style with instant pointer-down feedback and subtle hover tint.
+struct BWSidebarRowButtonStyle: ButtonStyle {
+    var isSelected: Bool = false
+    var cornerRadius: CGFloat = 9
+
+    func makeBody(configuration: Configuration) -> some View {
+        RowBody(
+            configuration: configuration,
+            isSelected: isSelected,
+            cornerRadius: cornerRadius
+        )
+    }
+
+    private struct RowBody: View {
+        let configuration: Configuration
+        let isSelected: Bool
+        let cornerRadius: CGFloat
+
+        @State private var isHovered = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.colorSchemeContrast) private var contrast
+
+        var body: some View {
+            let pressed = configuration.isPressed
+            configuration.label
+                .background {
+                    if !isSelected && (isHovered || pressed) {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .fill(Color.white.opacity(pressed ? 0.12 : (contrast == .increased ? 0.11 : 0.06)))
+                    }
+                }
+                .overlay {
+                    if !isSelected && contrast == .increased && (isHovered || pressed) {
+                        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.24), lineWidth: 0.75)
+                    }
+                }
+                .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .scaleEffect(reduceMotion ? 1.0 : (pressed ? 0.98 : 1.0))
+                .opacity(pressed ? 0.88 : 1.0)
+                .animation(BWMotion.press(reduceMotion: reduceMotion), value: pressed)
+                .animation(BWMotion.hover(reduceMotion: reduceMotion), value: isHovered)
+                .onHover { hovering in
+                    isHovered = hovering
+                }
+        }
+    }
+}
+
+/// Instant pointer-down circular icon button style (used on AppTile play overlay and subtle dismiss buttons).
+struct BWIconCircleButtonStyle: ButtonStyle {
+    var size: CGFloat = 32
+    var subtle: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        CircleBody(configuration: configuration, size: size, subtle: subtle)
+    }
+
+    private struct CircleBody: View {
+        let configuration: Configuration
+        let size: CGFloat
+        let subtle: Bool
+
+        @State private var isHovered = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+        @Environment(\.colorSchemeContrast) private var contrast
+
+        var body: some View {
+            let pressed = configuration.isPressed
+            configuration.label
+                .frame(width: size, height: size)
+                .background {
+                    if subtle {
+                        Circle()
+                            .fill(
+                                (reduceTransparency && (pressed || isHovered))
+                                    ? BWTheme.obsidianCard
+                                    : Color.white.opacity(pressed ? 0.16 : (isHovered ? 0.10 : 0.0))
+                            )
+                    } else if reduceTransparency {
+                        Circle()
+                            .fill(pressed ? BWTheme.obsidianCard : BWTheme.obsidianElevated)
+                    } else {
+                        Circle()
+                            .fill(.ultraThinMaterial)
+                            .overlay(
+                                Circle()
+                                    .fill(Color.white.opacity(pressed ? 0.16 : (isHovered ? 0.09 : 0.0)))
+                            )
+                    }
+                }
+                .clipShape(Circle())
+                .contentShape(Circle())
+                .overlay {
+                    if !subtle || (contrast == .increased && isHovered) {
+                        Circle()
+                            .strokeBorder(
+                                Color.white.opacity(contrast == .increased ? 0.40 : (isHovered ? 0.34 : 0.24)),
+                                lineWidth: contrast == .increased ? 1.2 : 0.75
+                            )
+                    }
+                }
+                .shadow(
+                    color: subtle ? .clear : .black.opacity(0.40),
+                    radius: pressed ? 4 : 8,
+                    y: pressed ? 1 : 3
+                )
+                .scaleEffect(reduceMotion ? 1.0 : (pressed ? 0.90 : (isHovered && !subtle ? 1.05 : 1.0)))
+                .opacity(pressed ? 0.88 : 1.0)
+                .animation(BWMotion.press(reduceMotion: reduceMotion), value: pressed)
+                .animation(BWMotion.hover(reduceMotion: reduceMotion), value: isHovered)
+                .onHover { hovering in
+                    isHovered = hovering
+                }
+        }
+    }
+}
+
+/// Clean tinted squircle SF Symbol badge replacing raw emoji across support surfaces.
+struct BWSupportBadgeIcon: View {
+    let platform: SupportPlatform
+    var size: CGFloat = 28
+
+    private var accentColor: Color {
+        switch platform {
+        case .cafecito:
+            return BWTheme.warnAmber
+        case .githubSponsors:
+            return BWTheme.emberBright
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [accentColor.opacity(0.24), BWTheme.crimson.opacity(0.16)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+                        .strokeBorder(accentColor.opacity(0.36), lineWidth: 0.75)
+                )
+            Image(systemName: platform.systemImage)
+                .font(.system(size: size * 0.48, weight: .semibold))
+                .foregroundStyle(accentColor)
+        }
+        .frame(width: size, height: size)
     }
 }
 

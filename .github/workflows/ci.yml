@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cleanroom-and-docs:
+    name: Cleanroom & Docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install zsh
+        run: sudo apt-get update && sudo apt-get install -y zsh
+      - name: Run cleanroom check
+        run: zsh tools/cleanroom/check.sh
+      - name: Verify docs map and links
+        run: |
+          python3 tools/docs/links.py --map
+          python3 tools/docs/links.py
+
+  telemetry-worker-tests:
+    name: Telemetry Worker Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run telemetry worker tests
+        run: node --test server/telemetry/worker.test.mjs
+
+  swift-build-and-tests:
+    name: Swift Build & Tests
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Swift unit tests
+        working-directory: app
+        run: swift test

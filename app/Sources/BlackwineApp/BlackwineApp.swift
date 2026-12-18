@@ -102,7 +102,7 @@ final class BlackwineAppDelegate: NSObject, NSApplicationDelegate {
             object: nil,
             userInfo: [
                 "urls": urls.map(\.absoluteString),
-                "paths": urls.filter(\.isFileURL).map(\.path)
+                "paths": urls.filter(\.isFileURL).map(\.path),
             ],
             deliverImmediately: true
         )
@@ -112,6 +112,24 @@ final class BlackwineAppDelegate: NSObject, NSApplicationDelegate {
     func flushBufferedURLs() -> [URL] {
         defer { bufferedURLs.removeAll() }
         return bufferedURLs
+    }
+}
+
+private final class HeadlessLogBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    func append(_ text: String) {
+        lock.withLock {
+            lines.append(text)
+            if lines.count > 400 {
+                lines.removeFirst(lines.count - 400)
+            }
+        }
+    }
+
+    func joined() -> String {
+        lock.withLock { lines.joined(separator: "\n") }
     }
 }
 
@@ -128,7 +146,7 @@ struct BlackwineApp: App {
     }
 
     init() {
-        // Direct headless launch mode when invoked from a generated shortcut in ~/Applications/blackwine:
+        // Direct headless launch mode when invoked from a generated shortcut in ~/Applications/BlackWine:
         let args = CommandLine.arguments
         if let idx = args.firstIndex(of: "--launch"), idx + 1 < args.count,
            let appID = UUID(uuidString: args[idx + 1]) {
@@ -136,7 +154,7 @@ struct BlackwineApp: App {
             Self.runDirectShortcutLaunch(appID: appID, extraFiles: extraFiles)
             exit(0)
         }
-        // Only become a visible Dock app if another blackwine instance isn't already running.
+        // Only become a visible Dock app if another BlackWine instance isn't already running.
         if Self.otherRunningInstance() == nil {
             NSApplication.shared.setActivationPolicy(.regular)
         } else {
@@ -145,7 +163,7 @@ struct BlackwineApp: App {
     }
 
     var body: some Scene {
-        Window("blackwine", id: "main") {
+        Window("BlackWine", id: "main") {
             ContentView()
                 .environmentObject(model)
                 .preferredColorScheme(.dark)
@@ -170,10 +188,35 @@ struct BlackwineApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(after: .newItem) {
-                Button("Instalar o abrir programa de Windows…") {
-                    model.openFilePicker()
+                Button(model.t(en: "Add Installed Game or App…", es: "Agregar juego o app ya instalada…")) {
+                    model.openExistingGamePicker()
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+
+                Button(model.t(en: "Install from File…", es: "Instalar desde archivo…")) {
+                    model.openInstallerPicker()
                 }
                 .keyboardShortcut("o", modifiers: .command)
+            }
+            CommandGroup(after: .help) {
+                Button(model.t(en: "Graphics Guide", es: "Guía gráfica")) {
+                    model.showGraphicsGuide = true
+                }
+                Button(model.t(en: "Open-Source Credits & Licenses", es: "Créditos y licencias open source")) {
+                    model.showOpenSourceNotices = true
+                }
+                Button(model.t(en: "Terms of Use & Diagnostics", es: "Términos de uso y diagnóstico")) {
+                    model.showTermsSheet = true
+                }
+                Divider()
+                let primary = model.primarySupportPlatform
+                let secondary = model.secondarySupportPlatform
+                Button(primary.menuLabel(language: model.resolvedLanguage)) {
+                    NSWorkspace.shared.open(primary.url)
+                }
+                Button(secondary.menuLabel(language: model.resolvedLanguage)) {
+                    NSWorkspace.shared.open(secondary.url)
+                }
             }
         }
     }
@@ -181,6 +224,7 @@ struct BlackwineApp: App {
     private static func runDirectShortcutLaunch(appID: UUID, extraFiles: [URL]) {
         let support = AppSettings.supportDirectory
         let settings = JSONFileStore<AppSettings>(fileURL: support.appendingPathComponent("settings.json")).load(default: AppSettings())
+        L10n.setPreference(settings.language)
         let library = AppLibrary(fileURL: support.appendingPathComponent("library.json"))
         let prefixManager = PrefixManager(storageRoot: support)
         let backend = WineBackend(customRuntimeRoot: settings.customRuntimePath, enableFEXAOT: settings.enableFEXAOT)
@@ -210,12 +254,34 @@ struct BlackwineApp: App {
             monoSession.waitUntilExit(timeout: 120)
         }
         PrefixManager.clearStaleCrashMarkers(in: prefix)
-        guard let cmd = try? backend.launchCommand(for: app, extraFileArguments: extraFiles, prefix: prefix, runtime: runtime, logLevel: settings.logLevel) else {
+        PrefixManager.ensureFontSmoothingDefaults(in: prefix)
+
+        let metricsDir = AppSettings.cachesDirectory.appendingPathComponent("metrics", isDirectory: true)
+        try? FileManager.default.createDirectory(at: metricsDir, withIntermediateDirectories: true)
+        let metricsURL = metricsDir.appendingPathComponent("\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: metricsURL) }
+
+        guard let cmd = try? backend.launchCommand(
+            for: app,
+            extraFileArguments: extraFiles,
+            prefix: prefix,
+            runtime: runtime,
+            logLevel: settings.logLevel,
+            metricsOutputURL: metricsURL
+        ) else {
             return
         }
+
+        let startedAt = Date()
+        let peArch = (try? PEInspector.inspect(app.executableURL).machine.rawValue) ?? "unknown"
+        let logBuffer = HeadlessLogBuffer()
         let session = LaunchSession(command: cmd)
+        session.onLine = { line in
+            logBuffer.append(line.text)
+        }
         try? session.start()
-        session.waitUntilExit()
+        let finalState = session.waitUntilExit()
+        let peakRam = PrefixResourceSampler.currentResidentBytes(inPrefix: prefix.path.path)
 
         let prefixPath = prefix.path.path
         if !PrefixProcessInspector.hasInteractiveProcess(inPrefix: prefixPath) &&
@@ -230,6 +296,36 @@ struct BlackwineApp: App {
                 PrefixProcessInspector.terminateRemainingProcesses(inPrefix: prefixPath, grace: 1.0)
             }
             PrefixManager.clearStaleCrashMarkers(in: prefix)
+        }
+
+        if settings.acceptedTermsVersion >= TermsOfUse.currentVersion,
+           TelemetryClient.configuredEndpoint() != nil {
+            let metrics = MullionMetricsSnapshot.load(from: metricsURL)
+            let analysis = CrashAnalyzer.analyze(
+                logText: logBuffer.joined(),
+                launchState: finalState,
+                language: L10n.current
+            )
+            let info = ProcessInfo.processInfo
+            let payload = SessionTelemetryPayload.build(
+                app: app,
+                peArch: peArch,
+                durationSec: max(0, Date().timeIntervalSince(startedAt)),
+                launchState: finalState,
+                analysis: analysis,
+                metrics: metrics,
+                peakRamBytes: peakRam,
+                thermalPeak: info.thermalState,
+                lowPowerMode: info.isLowPowerModeEnabled,
+                pluggedIn: !MacConditions.isRunningOnBattery()
+            )
+            let client = TelemetryClient()
+            let done = DispatchSemaphore(value: 0)
+            Task.detached(priority: .utility) {
+                await client.enqueueAndFlush(payload)
+                done.signal()
+            }
+            _ = done.wait(timeout: .now() + 4.0)
         }
 
         if settings.enableFEXAOT, let compiler = FEXAOTService.locateOfflineCompiler(in: runtime) {
@@ -252,6 +348,8 @@ struct BlackwineApp: App {
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var isDropTargeted = false
 
     private var ambientAura: BWIconAura {
@@ -277,58 +375,128 @@ struct ContentView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 if case .optimizing = model.aotState {
-                    BWStatusPill(text: "Optimizando…", tint: BWTheme.metalCyan, icon: "sparkles", isPulsing: true)
-                        .transition(.opacity)
+                    BWStatusPill(
+                        text: model.t(en: "Optimizing…", es: "Optimizando…"),
+                        tint: BWTheme.metalCyan,
+                        icon: "sparkles",
+                        isPulsing: true
+                    )
+                    .transition(.opacity)
                 }
-                Button {
-                    model.openFilePicker()
+                Menu {
+                    Button {
+                        model.openExistingGamePicker()
+                    } label: {
+                        Label(
+                            model.t(en: "Add Installed Game or App…", es: "Agregar juego o app ya instalada…"),
+                            systemImage: "folder.badge.plus"
+                        )
+                    }
+                    Button {
+                        model.openInstallerPicker()
+                    } label: {
+                        Label(
+                            model.t(en: "Install from File (.exe / .msi)…", es: "Instalar desde archivo (.exe / .msi)…"),
+                            systemImage: "shippingbox"
+                        )
+                    }
                 } label: {
-                    Label("Instalar programa", systemImage: "plus")
+                    Label(model.t(en: "Add", es: "Agregar"), systemImage: "plus")
                 }
-                .help("Elegí cualquier programa o instalador de Windows")
+                .help(model.t(en: "Add a Windows game or app", es: "Agregá un juego o app de Windows"))
             }
         }
         .overlay {
             if isDropTargeted {
-                DropTargetOverlay()
-                    .transition(reduceMotion ? .opacity : .scale(scale: 0.98).combined(with: .opacity))
+                DropTargetOverlay(
+                    title: model.t(en: "Drop to add", es: "Soltá para agregar"),
+                    subtitle: model.t(
+                        en: "Folders stay where they are. Installers get their own space.",
+                        es: "Las carpetas no se mueven. Los instaladores arman su propio entorno."
+                    )
+                )
+                .transition(reduceMotion ? .opacity : .scale(scale: 0.98).combined(with: .opacity))
             }
         }
         .overlay(alignment: .bottom) {
-            if let toast = model.toastMessage {
-                Text(toast)
-                    .font(BWTypography.headline)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(BWTheme.obsidianElevated.opacity(0.92), in: Capsule())
-                    .overlay(
-                        Capsule().strokeBorder(
-                            LinearGradient(
-                                colors: [BWTheme.ember.opacity(0.55), Color.white.opacity(0.14)],
-                                startPoint: .top,
-                                endPoint: .bottom
-                            ),
-                            lineWidth: 0.85
+            VStack(spacing: 10) {
+                if let appName = model.supportNudgeAppName {
+                    SupportNudgeBanner(appName: appName)
+                        .environmentObject(model)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
+                if let toast = model.toastMessage {
+                    Text(toast)
+                        .font(BWTypography.headline)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background {
+                            if reduceTransparency {
+                                Capsule()
+                                    .fill(BWTheme.obsidianElevated)
+                            } else {
+                                Capsule()
+                                    .fill(.ultraThinMaterial)
+                                    .overlay(Capsule().fill(BWTheme.obsidianElevated.opacity(0.84)))
+                            }
+                        }
+                        .overlay(
+                            Capsule().strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        BWTheme.ember.opacity(contrast == .increased ? 0.85 : 0.55),
+                                        Color.white.opacity(contrast == .increased ? 0.34 : 0.14),
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                ),
+                                lineWidth: contrast == .increased ? 1.25 : 0.85
+                            )
                         )
-                    )
-                    .shadow(color: .black.opacity(0.45), radius: 14, y: 5)
-                    .padding(.bottom, 20)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                        .shadow(color: .black.opacity(0.45), radius: 14, y: 5)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
             }
+            .padding(.bottom, 20)
         }
         .animation(BWMotion.gesture(reduceMotion: reduceMotion), value: isDropTargeted)
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: model.toastMessage)
+        .animation(BWMotion.ui(reduceMotion: reduceMotion), value: model.supportNudgeAppName)
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: model.selectedAppID)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDropProviders(providers)
+        }
+        .sheet(isPresented: $model.showOnboarding) {
+            OnboardingSheet()
+                .environmentObject(model)
         }
         .sheet(item: $model.pendingEntry) { pending in
             InstallSheet(analysis: pending.analysis)
                 .environmentObject(model)
         }
+        .sheet(item: $model.pendingExistingEntry) { pending in
+            AddExistingGameSheet(initialURL: pending.url)
+                .environmentObject(model)
+        }
+        .sheet(isPresented: $model.showGraphicsGuide) {
+            GraphicsGuideSheet()
+                .environmentObject(model)
+        }
+        .sheet(isPresented: $model.showOpenSourceNotices) {
+            OpenSourceNoticesSheet()
+                .environmentObject(model)
+        }
+        .sheet(isPresented: $model.showTermsSheet) {
+            TermsSheet()
+                .environmentObject(model)
+        }
         .alert(item: $model.alert) { item in
-            Alert(title: Text(item.title), message: Text(item.message), dismissButton: .default(Text("Entendido")))
+            Alert(
+                title: Text(item.title),
+                message: Text(item.message),
+                dismissButton: .default(Text(model.t(en: "OK", es: "Entendido")))
+            )
         }
     }
 
@@ -336,7 +504,7 @@ struct ContentView: View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
                 BWBrandMark(size: 20)
-                Text("blackwine")
+                Text("BlackWine")
                     .font(BWTypography.headline)
                     .foregroundStyle(.white)
                 Spacer()
@@ -362,10 +530,19 @@ struct ContentView: View {
                 .padding(.horizontal, 10)
             }
 
+            supportSidebarCard
             calmStatusFooter
         }
-        .background(BWTheme.obsidianSidebar)
-        .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 256)
+        .background {
+            if reduceTransparency {
+                BWTheme.obsidianSidebar
+            } else {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .overlay(BWTheme.obsidianSidebar.opacity(0.86))
+            }
+        }
+        .navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 256)
     }
 
     private func sidebarRow(_ item: SidebarSection, badge: Int?) -> some View {
@@ -380,7 +557,7 @@ struct ContentView: View {
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? .white : Color.white.opacity(0.60))
                     .frame(width: 18)
-                Text(item.title)
+                Text(item.title(language: model.resolvedLanguage))
                     .font(BWTypography.body)
                     .fontWeight(isSelected ? .semibold : .regular)
                     .foregroundStyle(isSelected ? .white : Color.white.opacity(0.76))
@@ -400,39 +577,76 @@ struct ContentView: View {
                         .fill(BWTheme.selectionGradient)
                         .overlay(
                             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
+                                .strokeBorder(Color.white.opacity(contrast == .increased ? 0.28 : 0.14), lineWidth: contrast == .increased ? 1.1 : 0.75)
                         )
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(BWSidebarRowButtonStyle(isSelected: isSelected))
+    }
+
+    private var supportSidebarCard: some View {
+        let platform = model.primarySupportPlatform
+        return Button {
+            NSWorkspace.shared.open(platform.url)
+        } label: {
+            HStack(spacing: 9) {
+                BWSupportBadgeIcon(platform: platform, size: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(platform.primaryLabel(language: model.resolvedLanguage))
+                        .font(BWTypography.caption)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(platform.sidebarSubtitle(language: model.resolvedLanguage))
+                        .font(BWTypography.micro)
+                        .foregroundStyle(Color.white.opacity(0.64))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(BWTheme.emberBright)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+        .buttonStyle(BWSupportCardButtonStyle())
+        .padding(.horizontal, 10)
+        .padding(.bottom, 10)
+        .help(platform.url.absoluteString)
     }
 
     private var calmStatusFooter: some View {
-        Button {
-            withAnimation(BWMotion.ui(reduceMotion: reduceMotion)) {
-                model.section = .settings
-            }
-        } label: {
-            VStack(spacing: 0) {
-                Divider()
-                    .overlay(Color.white.opacity(0.08))
+        VStack(spacing: 0) {
+            Divider()
+                .overlay(Color.white.opacity(contrast == .increased ? 0.20 : 0.08))
+            Button {
+                withAnimation(BWMotion.ui(reduceMotion: reduceMotion)) {
+                    model.section = .settings
+                }
+            } label: {
                 HStack(spacing: 8) {
                     Circle()
                         .fill(model.isSystemReady ? BWTheme.liveGreen : BWTheme.warnAmber)
                         .frame(width: 7, height: 7)
                         .shadow(color: (model.isSystemReady ? BWTheme.liveGreen : BWTheme.warnAmber).opacity(0.75), radius: 5)
-                    Text(model.isSystemReady ? "Listo en tu Mac" : "Requiere atención")
-                        .font(BWTypography.caption)
-                        .foregroundStyle(Color.white.opacity(0.70))
+                    Text(model.isSystemReady
+                        ? model.t(en: "Ready", es: "Listo")
+                        : model.t(en: "Needs setup", es: "Falta configurar")
+                    )
+                    .font(BWTypography.caption)
+                    .foregroundStyle(Color.white.opacity(0.72))
                     Spacer()
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
             }
+            .buttonStyle(BWSidebarRowButtonStyle(isSelected: model.section == .settings, cornerRadius: 8))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
         }
-        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -469,12 +683,139 @@ struct ContentView: View {
     }
 }
 
+private struct BWSupportCardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        CardBody(configuration: configuration)
+    }
+
+    private struct CardBody: View {
+        let configuration: Configuration
+
+        @State private var isHovered = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+        @Environment(\.colorSchemeContrast) private var contrast
+
+        var body: some View {
+            let pressed = configuration.isPressed
+            configuration.label
+                .background {
+                    if reduceTransparency {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(pressed ? BWTheme.obsidianElevated : BWTheme.obsidianCard)
+                    } else {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(
+                                LinearGradient(
+                                    colors: [
+                                        BWTheme.wine.opacity(pressed ? 0.36 : (isHovered ? 0.32 : 0.24)),
+                                        BWTheme.warnAmber.opacity(pressed ? 0.14 : (isHovered ? 0.12 : 0.08)),
+                                    ],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                )
+                            )
+                    }
+                }
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(
+                            BWTheme.crimson.opacity(contrast == .increased ? 0.72 : (isHovered || pressed ? 0.56 : 0.36)),
+                            lineWidth: contrast == .increased ? 1.2 : 0.75
+                        )
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .scaleEffect(reduceMotion ? 1.0 : (pressed ? 0.97 : 1.0))
+                .opacity(pressed ? 0.90 : 1.0)
+                .animation(BWMotion.press(reduceMotion: reduceMotion), value: pressed)
+                .animation(BWMotion.hover(reduceMotion: reduceMotion), value: isHovered)
+                .onHover { hovering in
+                    isHovered = hovering
+                }
+        }
+    }
+}
+
+private struct SupportNudgeBanner: View {
+    let appName: String
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        let primary = model.primarySupportPlatform
+        let secondary = model.secondarySupportPlatform
+        BWSurfaceCard(emphasis: .elevated, cornerRadius: 14, glowTint: BWTheme.crimson) {
+            HStack(spacing: 12) {
+                BWSupportBadgeIcon(platform: primary, size: 32)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(model.t(
+                        en: "Did \(appName) run well?",
+                        es: "¿Anduvo bien \(appName)?"
+                    ))
+                    .font(BWTypography.headline)
+                    .foregroundStyle(.white)
+
+                    Text(primary.inviteCopy(language: model.resolvedLanguage))
+                        .font(BWTypography.caption)
+                        .lineSpacing(BWTypography.captionLineSpacing)
+                        .foregroundStyle(Color.white.opacity(0.72))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Button {
+                    NSWorkspace.shared.open(primary.url)
+                    model.dismissSupportNudge()
+                } label: {
+                    Label(
+                        primary.primaryLabel(language: model.resolvedLanguage),
+                        systemImage: primary.systemImage
+                    )
+                }
+                .buttonStyle(BWPressButtonStyle(variant: .primary))
+
+                Button(secondary.shortLabel(language: model.resolvedLanguage)) {
+                    NSWorkspace.shared.open(secondary.url)
+                    model.dismissSupportNudge()
+                }
+                .buttonStyle(BWPressButtonStyle(variant: .secondary))
+
+                Button {
+                    model.dismissSupportNudge()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.65))
+                }
+                .buttonStyle(BWIconCircleButtonStyle(size: 24, subtle: true))
+                .frame(minWidth: 24, minHeight: 24)
+                .accessibilityLabel(model.t(en: "Dismiss", es: "Cerrar"))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .frame(maxWidth: 680)
+        .padding(.horizontal, 20)
+    }
+}
+
 private struct DropTargetOverlay: View {
+    let title: String
+    let subtitle: String
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
         ZStack {
-            BWTheme.obsidianBase.opacity(0.72)
-                .background(.ultraThinMaterial)
-                .ignoresSafeArea()
+            if reduceTransparency {
+                BWTheme.obsidianBase.opacity(0.94)
+                    .ignoresSafeArea()
+            } else {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .overlay(BWTheme.obsidianBase.opacity(0.72))
+                    .ignoresSafeArea()
+            }
             VStack(spacing: 14) {
                 ZStack {
                     Circle()
@@ -497,30 +838,40 @@ private struct DropTargetOverlay: View {
                         )
                         .shadow(color: BWTheme.ember.opacity(0.45), radius: 14, y: 4)
                 }
-                Text("Soltá el archivo para abrirlo")
+                Text(title)
                     .font(BWTypography.display)
                     .tracking(BWTypography.displayTracking)
                     .foregroundStyle(.white)
-                Text("Se instalará automáticamente y quedará listo en tus Aplicaciones.")
+                Text(subtitle)
                     .font(BWTypography.body)
+                    .lineSpacing(BWTypography.bodyLineSpacing)
                     .foregroundStyle(Color.white.opacity(0.72))
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
             }
             .padding(38)
             .background {
-                ZStack {
-                    BWTheme.obsidianElevated.opacity(0.92)
-                    RadialGradient(
-                        colors: [BWTheme.wine.opacity(0.28), .clear],
-                        center: .top,
-                        startRadius: 10,
-                        endRadius: 220
-                    )
+                if reduceTransparency {
+                    BWTheme.obsidianElevated
+                } else {
+                    ZStack {
+                        BWTheme.obsidianElevated.opacity(0.92)
+                        RadialGradient(
+                            colors: [BWTheme.wine.opacity(0.28), .clear],
+                            center: .top,
+                            startRadius: 10,
+                            endRadius: 220
+                        )
+                    }
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(BWTheme.emberBright.opacity(0.65), style: StrokeStyle(lineWidth: 1.8, dash: [8, 6]))
+                    .strokeBorder(
+                        BWTheme.emberBright.opacity(contrast == .increased ? 0.90 : 0.65),
+                        style: StrokeStyle(lineWidth: contrast == .increased ? 2.2 : 1.8, dash: [8, 6])
+                    )
             )
             .shadow(color: .black.opacity(0.45), radius: 28, y: 12)
         }
