@@ -342,21 +342,36 @@ async function listCrashes(url, env) {
   values.push(limit);
 
   const sql = `
+    WITH filtered AS (
+      SELECT
+        id, created_at, session_id, crash_sig, outcome, game_name,
+        mullion_commit, chip, exception_code, missing_module
+      FROM sessions
+      WHERE ${where.join(" AND ")}
+    ),
+    grouped AS (
+      SELECT
+        crash_sig, outcome, game_name, mullion_commit, chip,
+        COUNT(*) AS count,
+        MAX(created_at) AS last_seen,
+        MAX(id) AS latest_id
+      FROM filtered
+      GROUP BY crash_sig, outcome, game_name, mullion_commit, chip
+    )
     SELECT
-      crash_sig,
-      outcome,
-      game_name,
-      mullion_commit,
-      chip,
-      COUNT(*) AS count,
-      MAX(created_at) AS last_seen,
-      session_id AS sample_session_id,
-      exception_code,
-      missing_module
-    FROM sessions
-    WHERE ${where.join(" AND ")}
-    GROUP BY crash_sig, outcome, game_name, mullion_commit, chip
-    ORDER BY count DESC, last_seen DESC
+      g.crash_sig,
+      g.outcome,
+      g.game_name,
+      g.mullion_commit,
+      g.chip,
+      g.count,
+      g.last_seen,
+      s.session_id AS sample_session_id,
+      s.exception_code,
+      s.missing_module
+    FROM grouped g
+    JOIN sessions s ON s.id = g.latest_id
+    ORDER BY g.count DESC, g.last_seen DESC, g.latest_id DESC
     LIMIT ?${values.length}
   `;
 

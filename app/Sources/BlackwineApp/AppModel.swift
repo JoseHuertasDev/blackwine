@@ -1099,15 +1099,14 @@ final class AppModel: ObservableObject {
                                 let metrics = MullionMetricsSnapshot.load(from: metricsURL)
                                 try? FileManager.default.removeItem(at: metricsURL)
                                 let snap = monitor.snapshot()
-                                let lang = await MainActor.run { self?.resolvedLanguage ?? .en }
-                                let analysis = CrashAnalyzer.analyze(
-                                    logText: snap.logText,
-                                    launchState: newState,
-                                    language: lang
-                                )
-
-                                let acceptedTerms = await MainActor.run { [weak self] () -> Int in
-                                    guard let self else { return 0 }
+                                let (analysis, acceptedTerms) = await MainActor.run { [weak self] () -> (CrashAnalysis, Int) in
+                                    let lang = self?.resolvedLanguage ?? .en
+                                    let analysis = CrashAnalyzer.analyze(
+                                        logText: snap.logText,
+                                        launchState: newState,
+                                        language: lang
+                                    )
+                                    guard let self else { return (analysis, 0) }
                                     if analysis.outcome != .cleanExit {
                                         self.lastCrashByApp[app.id] = analysis
                                     } else {
@@ -1126,7 +1125,7 @@ final class AppModel: ObservableObject {
                                         }
                                     }
                                     self.refreshSystemChecks()
-                                    return self.settings.acceptedTermsVersion
+                                    return (analysis, self.settings.acceptedTermsVersion)
                                 }
 
                                 if acceptedTerms >= TermsOfUse.currentVersion {
