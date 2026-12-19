@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import BlackwineCore
+import Foundation
+import Testing
+
+@Suite("AppLibrary persistence")
+struct AppLibraryPersistenceTests {
+    private func withLibrary(_ test: (AppLibrary, URL, WindowsApp) throws -> Void) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("bw-library-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer {
+            do { try FileManager.default.removeItem(at: root) }
+            catch { Issue.record("Temporary library cleanup failed: \(error)") }
+        }
+        let url = root.appendingPathComponent("library.json")
+        let app = WindowsApp(
+            name: "Client", folder: root, executableRelativePath: "client.exe",
+            prefixID: UUID(), dateAdded: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        try test(AppLibrary(fileURL: url), url, app)
+    }
+
+    private func expectContents(_ expected: [WindowsApp], library: AppLibrary, url: URL) {
+        #expect(library.apps == expected)
+        #expect(AppLibrary(fileURL: url).apps == expected)
+    }
+
+    @Test func failedMutationsPreservePreviousStateAndAllowRetry() throws {
+        try withLibrary { library, url, first in
+            try library.add(first)
+            let original = try Data(contentsOf: url)
+            var second = first
+            second.id = UUID()
+            second.name = "Next"
+            var edited = first
+            edited.name = "Changed"
+
+            // A directory at the JSON destination reliably blocks atomic replacement,
+            // even when the test runner can write read-only files.
+            let fm = FileManager.default
+            let parked = url.deletingLastPathComponent().appendingPathComponent("original.json")
+            try fm.moveItem(at: url, to: parked)
+            try fm.createDirectory(at: url, withIntermediateDirectories: false)
+            #expect(throws: BlackwineError.self) { try library.add(second) }
+            #expect(library.app(id: second.id) == nil)
+            #expect(library.apps == [first])
+            #expect(throws: BlackwineError.self) { try library.update(edited) }
+            #expect(library.app(id: first.id) == first)
+            #expect(throws: BlackwineError.self) { try library.remove(id: first.id) }
+            #expect(library.apps == [first])
+
+            try fm.removeItem(at: url)
+            try fm.moveItem(at: parked, to: url)
+            #expect(try Data(contentsOf: url) == original)
+            expectContents([first], library: library, url: url)
+            try library.add(second)
+            expectContents([first, second], library: library, url: url)
+        }
+    }
+
+    @Test func distinctIDsCanShareATargetAndOnlyMatchingEntryIsReplaced() throws {
+        try withLibrary { library, url, first in
+            var second = first
+            second.id = UUID()
+            second.prefixID = UUID()
+            try library.add(first)
+            try library.add(second)
+            expectContents([first, second], library: library, url: url)
+
+            var edited = first
+            edited.name = "Renamed"
+            edited.arguments = ["-silent"]
+            try library.update(edited)
+            expectContents([edited, second], library: library, url: url)
+            try library.remove(id: first.id)
+            try library.update(first) // Updating a missing ID must not reinsert it.
+            expectContents([second], library: library, url: url)
+        }
+    }
+
+    @Test func repeatedIDKeepsExistingLookupUpdateAndRemovalRules() throws {
+        try withLibrary { library, url, first in
+            var duplicate = first
+            duplicate.name = "Second copy"
+            try library.add(first)
+            try library.add(duplicate)
+            let reloaded = AppLibrary(fileURL: url)
+            #expect(reloaded.app(id: first.id) == first)
+            var edited = first
+            edited.name = "Edited"
+            try reloaded.update(edited)
+            expectContents([edited, duplicate], library: reloaded, url: url)
+            try reloaded.remove(id: first.id)
+            expectContents([], library: reloaded, url: url)
+        }
+    }
+}

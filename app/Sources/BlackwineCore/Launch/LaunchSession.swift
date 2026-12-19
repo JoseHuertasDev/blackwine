@@ -65,6 +65,8 @@ public final class LaunchSession: @unchecked Sendable {
     private let process = Process()
     private let logLock = NSLock()
     private var logHandle: FileHandle?
+    private let rootExit = DispatchGroup()
+    private var rootResult: LaunchState = .idle
     private let exitGroup = DispatchGroup()
     private let readers = DispatchGroup()
     private let logWriters = DispatchGroup()
@@ -104,6 +106,7 @@ public final class LaunchSession: @unchecked Sendable {
         attach(outPipe.fileHandleForReading, stream: .stdout)
         attach(errPipe.fileHandleForReading, stream: .stderr)
 
+        rootExit.enter()
         exitGroup.enter()
         logWriters.enter()
         logWriters.notify(queue: .global()) { [weak self] in self?.closeLog() }
@@ -113,6 +116,7 @@ public final class LaunchSession: @unchecked Sendable {
             let finalState: LaunchState = p.terminationReason == .uncaughtSignal
                 ? .terminatedBySignal(p.terminationStatus)
                 : .exited(code: p.terminationStatus)
+            self.recordRootExit(finalState)
             if self.readers.wait(timeout: .now() + 1.5) == .timedOut && self.command.waitsForChildProcesses {
                 self.append(.blackwine, "[blackwine] Esperando procesos hijos de la app…")
                 self.readers.notify(queue: .global()) { self.finish(finalState) }
@@ -141,6 +145,7 @@ public final class LaunchSession: @unchecked Sendable {
             logWriters.leave()
             let failed = LaunchState.failed(error.localizedDescription)
             append(.blackwine, "[blackwine] \(failed.summary)")
+            recordRootExit(failed)
             setState(failed)
             throw BlackwineError.launchFailed(error.localizedDescription)
         }
@@ -171,6 +176,20 @@ public final class LaunchSession: @unchecked Sendable {
     public func waitUntilExit(timeout: TimeInterval? = nil) -> LaunchState {
         if let timeout { _ = exitGroup.wait(timeout: .now() + timeout) } else { exitGroup.wait() }
         return state
+    }
+
+    private func recordRootExit(_ result: LaunchState) {
+        lock.withLock { rootResult = result }
+        rootExit.leave()
+    }
+
+    /// For setup only. Leave pipe draining, logging and normal session tracking intact.
+    func waitForRootExit() async -> LaunchState {
+        await withCheckedContinuation { continuation in
+            rootExit.notify(queue: .global()) { [self] in
+                continuation.resume(returning: lock.withLock { rootResult })
+            }
+        }
     }
 
     public func waitForExit() async -> LaunchState {

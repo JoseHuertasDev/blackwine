@@ -16,9 +16,8 @@ public struct WinePrefixProcess: Equatable, Sendable {
         self.winePrefix = winePrefix
     }
 
-    /// Lowercased executable basename extracted from the Windows command line (when present)
-    /// or the Unix executable path.
-    public var programName: String {
+    /// Executable token, preserving the path for matching installed shortcuts.
+    var programPath: String {
         let candidate = commandLine.isEmpty ? executablePath : commandLine
         let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
         let firstToken: String
@@ -37,6 +36,11 @@ public struct WinePrefixProcess: Equatable, Sendable {
         } else {
             firstToken = trimmed
         }
+        return firstToken
+    }
+
+    public var programName: String {
+        let firstToken = programPath
         let slash = firstToken.lastIndex(of: "/")
         let bslash = firstToken.lastIndex(of: "\\")
         let sep: String.Index?
@@ -54,7 +58,7 @@ public struct WinePrefixProcess: Equatable, Sendable {
 /// Pure-Darwin (`proc_listpids` + `KERN_PROCARGS2`) inspector for Wine processes belonging to a
 /// specific `WINEPREFIX`, used for accurate child tracking, window activation, and orphan cleanup.
 public enum PrefixProcessInspector {
-    private static let backgroundServiceNames: Set<String> = [
+    static let backgroundServiceNames: Set<String> = [
         "wineserver",
         "wineboot", "wineboot.exe",
         "services", "services.exe",
@@ -93,6 +97,10 @@ public enum PrefixProcessInspector {
     }
 
     public static func processes(inPrefix prefixPath: String) -> [WinePrefixProcess] {
+        processSnapshot(inPrefix: prefixPath, requireCompleteList: false) ?? []
+    }
+
+    static func processSnapshot(inPrefix prefixPath: String, requireCompleteList: Bool = true) -> [WinePrefixProcess]? {
         let target = normalizePrefixPath(prefixPath)
         guard !target.isEmpty else { return [] }
         let selfPID = getpid()
@@ -100,12 +108,13 @@ public enum PrefixProcessInspector {
         var capacity = 2048
         var pids = [Int32](repeating: 0, count: capacity)
         var bytes = proc_listpids(UInt32(PROC_ALL_PIDS), 0, &pids, Int32(capacity * MemoryLayout<Int32>.stride))
-        if bytes <= 0 { return [] }
+        if bytes <= 0 { return nil }
         if Int(bytes) >= capacity * MemoryLayout<Int32>.stride {
             capacity = 8192
             pids = [Int32](repeating: 0, count: capacity)
             bytes = proc_listpids(UInt32(PROC_ALL_PIDS), 0, &pids, Int32(capacity * MemoryLayout<Int32>.stride))
-            if bytes <= 0 { return [] }
+            if bytes <= 0 { return nil }
+            if requireCompleteList && Int(bytes) >= capacity * MemoryLayout<Int32>.stride { return nil }
         }
         let count = Int(bytes) / MemoryLayout<Int32>.stride
 

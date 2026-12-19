@@ -338,7 +338,7 @@ public enum AppInstaller {
         return try backend.launchCommand(for: tempApp, prefix: prefix, runtime: runtime)
     }
 
-    private static let knownGameLaunchers: Set<String> = [
+    static let knownGameLaunchers: Set<String> = [
         "steam.exe", "epicgameslauncher.exe", "galaxyclient.exe", "battle.net.exe",
         "ealauncher.exe", "eadesktop.exe", "ubisoftconnect.exe", "upc.exe", "playnite.desktopapp.exe",
         "playnite.fullscreenapp.exe", "heroic.exe", "itch.exe"

@@ -26,23 +26,28 @@ public final class AppLibrary: @unchecked Sendable {
 
     public func add(_ app: WindowsApp) throws {
         try lock.withLock {
-            _apps.append(app)
-            try store.save(Document(apps: _apps))
+            try commit(_apps + [app])
         }
     }
 
     public func update(_ app: WindowsApp) throws {
         try lock.withLock {
             guard let idx = _apps.firstIndex(where: { $0.id == app.id }) else { return }
-            _apps[idx] = app
-            try store.save(Document(apps: _apps))
+            var next = _apps
+            next[idx] = app
+            try commit(next)
         }
     }
 
     public func remove(id: UUID) throws {
         try lock.withLock {
-            _apps.removeAll { $0.id == id }
-            try store.save(Document(apps: _apps))
+            try commit(_apps.filter { $0.id != id })
         }
+    }
+
+    // Called under lock. A failed write must leave the last saved list visible to readers and retries.
+    private func commit(_ next: [WindowsApp]) throws {
+        try store.save(Document(apps: next))
+        _apps = next
     }
 }

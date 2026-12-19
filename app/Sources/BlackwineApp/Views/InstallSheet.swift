@@ -61,7 +61,11 @@ struct InstallSheet: View {
                 Spacer()
             }
 
-            if let installed = model.lastInstalledApp {
+            switch InstallationSheetState(
+                installed: model.lastInstalledApp, autoStartedID: model.autoStartedAppID,
+                installing: model.isInstalling, message: model.installProgressText
+            ) {
+            case let .ready(installed, canOpen):
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 10) {
                         Image(systemName: "checkmark.circle.fill")
@@ -81,26 +85,28 @@ struct InstallSheet: View {
                         }
                         .buttonStyle(BWPressButtonStyle(variant: .secondary))
                         .keyboardShortcut(.cancelAction)
-                        Button(model.t(en: "Open Now", es: "Abrir ahora")) {
-                            model.lastInstalledApp = nil
-                            dismiss()
-                            model.launch(installed)
+                        if canOpen {
+                            Button(model.t(en: "Open Now", es: "Abrir ahora")) {
+                                model.lastInstalledApp = nil
+                                dismiss()
+                                model.launch(installed)
+                            }
+                            .buttonStyle(BWPressButtonStyle(variant: .primary))
+                            .keyboardShortcut(.defaultAction)
                         }
-                        .buttonStyle(BWPressButtonStyle(variant: .primary))
-                        .keyboardShortcut(.defaultAction)
                     }
                 }
-            } else if model.isInstalling {
+            case .progress(let message):
                 VStack(alignment: .leading, spacing: 12) {
                     ProgressView()
                         .controlSize(.regular)
-                    Text(model.installProgressText ?? model.t(en: "Preparing…", es: "Preparando…"))
+                    Text(message ?? model.t(en: "Preparing…", es: "Preparando…"))
                         .font(BWTypography.body)
                         .foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 8)
-            } else {
+            case .form:
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(model.t(en: "Name", es: "Nombre"))

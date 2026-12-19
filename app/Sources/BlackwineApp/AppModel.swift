@@ -190,6 +190,7 @@ final class AppModel: ObservableObject {
     @Published var installProgressText: String?
     @Published var isInstalling: Bool = false
     @Published var lastInstalledApp: WindowsApp?
+    @Published var autoStartedAppID: UUID?
 
     @Published var showOnboarding: Bool
     @Published var showGraphicsGuide: Bool = false
@@ -772,96 +773,43 @@ final class AppModel: ObservableObject {
                     }
                     PrefixManager.ensureFontSmoothingDefaults(in: prefix)
 
-                    let before = AppInstaller.snapshot(of: prefix)
-                    await MainActor.run { [weak self] in
-                        guard let self else { return }
-                        self.installProgressText = L10n.t(
-                            en: "Installing \(name)… Finish setup in the installer window.",
-                            es: "Instalando \(name)… Seguí en la ventana del instalador.",
-                            language: lang
-                        )
-                    }
-
-                    let setupCmd = try AppInstaller.setupCommand(
-                        installer: url,
-                        prefix: prefix,
-                        runtime: runtime,
-                        backend: backend,
-                        appName: name
-                    )
-                    let setupSession = try tracker.launch(id: UUID(), name: "setup-\(name)", command: setupCmd)
-                    _ = await setupSession.waitForExit()
-
-                    await MainActor.run { [weak self] in
-                        self?.installProgressText = L10n.t(
-                            en: "Creating shortcut…",
-                            es: "Creando acceso directo…",
-                            language: lang
-                        )
-                    }
-
-                    let after = AppInstaller.snapshot(of: prefix)
-                    let candidates = AppInstaller.detectInstalledCandidates(before: before, after: after, prefix: prefix)
-                    guard let best = candidates.first(where: { $0.score >= 0 }) ?? candidates.first else {
-                        throw BlackwineError.installFailed(
-                            L10n.t(
-                                en: "The installer closed without adding any app.",
-                                es: "El instalador cerró sin agregar ninguna app.",
-                                language: lang
+                    let installation = try await AppInstaller.install(
+                        prefix: prefix, installer: url, name: name, preferShortcutName: preferShortcutName,
+                        graphics: GraphicsSettings(profile: defaultProfile), language: lang,
+                        launch: {
+                            let command = try AppInstaller.setupCommand(
+                                installer: url, prefix: prefix, runtime: runtime, backend: backend, appName: name
                             )
-                        )
-                    }
-
-                    let exeURL = prefix.driveC.appendingPathComponent(best.relativePath)
-                    let appFolder = exeURL.deletingLastPathComponent()
-                    let trimmedInput = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let displayName: String
-                    if preferShortcutName,
-                       let shortcutDisplay = best.desktopShortcutName ?? best.shortcutName,
-                       !shortcutDisplay.isEmpty {
-                        displayName = shortcutDisplay
-                    } else if trimmedInput.isEmpty {
-                        displayName = best.desktopShortcutName ?? best.shortcutName ?? exeURL.deletingPathExtension().lastPathComponent
-                    } else {
-                        displayName = trimmedInput
-                    }
-
-                    var newApp = WindowsApp(
-                        name: displayName,
-                        kind: AppInstaller.detectKind(executableURL: exeURL),
-                        folder: appFolder,
-                        executableRelativePath: exeURL.lastPathComponent,
-                        prefixID: prefix.id,
-                        arguments: best.shortcutArguments,
-                        workingDirectory: best.shortcutWorkingDirectory.map {
-                            prefix.driveC.appendingPathComponent($0, isDirectory: true)
+                            return try tracker.launch(id: UUID(), name: "setup-\(name)", command: command)
                         },
-                        graphics: GraphicsSettings(profile: defaultProfile),
-                        notes: L10n.t(
-                            en: "Installed from \(url.lastPathComponent)",
-                            es: "Instalada desde \(url.lastPathComponent)",
-                            language: lang
-                        )
+                        progress: { [weak self] stage in
+                            await MainActor.run { [weak self] in
+                                self?.installProgressText = stage.message(name: name, language: lang)
+                            }
+                        },
+                        prepareIcon: { newApp in
+                            let exeURL = newApp.executableURL
+                            if createMacShortcut {
+                                if let shortcut = try? MacAppShortcutGenerator.generate(for: newApp) {
+                                    newApp.shortcutAppPath = shortcut.appBundleURL
+                                    newApp.iconPNGPath = shortcut.iconPNGURL
+                                }
+                            } else if let extracted = try? PEIconExtractor.extract(from: exeURL) {
+                                let pngURL = AppSettings.cachesDirectory.appendingPathComponent("icons/\(newApp.id.uuidString).png")
+                                try? FileManager.default.createDirectory(at: pngURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                                try? extracted.pngData.write(to: pngURL, options: .atomic)
+                                newApp.iconPNGPath = pngURL
+                            }
+                        },
+                        register: { [weak self] app in try self?.library.add(app) }
                     )
-
-                    if createMacShortcut {
-                        if let shortcut = try? MacAppShortcutGenerator.generate(for: newApp) {
-                            newApp.shortcutAppPath = shortcut.appBundleURL
-                            newApp.iconPNGPath = shortcut.iconPNGURL
-                        }
-                    } else if let extracted = try? PEIconExtractor.extract(from: exeURL) {
-                        let pngURL = AppSettings.cachesDirectory.appendingPathComponent("icons/\(newApp.id.uuidString).png")
-                        try? FileManager.default.createDirectory(at: pngURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                        try? extracted.pngData.write(to: pngURL, options: .atomic)
-                        newApp.iconPNGPath = pngURL
-                    }
-
-                    try self?.library.add(newApp)
-                    let addedApp = newApp
+                    let addedApp = installation.app
+                    let exeURL = addedApp.executableURL
                     await MainActor.run { [weak self] in
                         guard let self else { return }
                         self.apps = self.library.apps
                         self.selectedAppID = addedApp.id
+                        self.autoStartedAppID = installation.autoStartedAppID
                         self.lastInstalledApp = addedApp
                         self.isInstalling = false
                         self.installProgressText = nil
