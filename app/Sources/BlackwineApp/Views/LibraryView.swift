@@ -39,7 +39,7 @@ struct LibraryView: View {
                             .tracking(BWTypography.displayTracking)
                             .foregroundStyle(.white)
                         Spacer()
-                        if model.apps.count > 1 {
+                        if model.allVisibleApps.count > 1 {
                             librarySearchField
                         }
                     }
@@ -337,6 +337,12 @@ private struct AppTile: View {
                             : Color.white.opacity(contrast == .increased ? (isHovered ? 0.44 : 0.28) : (isHovered ? 0.26 : 0.10)),
                         lineWidth: isSelected ? 2.0 : (contrast == .increased ? 1.15 : 0.75)
                     )
+            }
+            .overlay(alignment: .topLeading) {
+                if let store = app.detectedStore {
+                    BWStatusPill(text: store.displayName, tint: Color.white.opacity(0.85))
+                        .padding(10)
+                }
             }
             .overlay(alignment: .topTrailing) {
                 if isRunning {

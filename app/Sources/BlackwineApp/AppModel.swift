@@ -173,6 +173,7 @@ private final class SessionMonitor: @unchecked Sendable {
 final class AppModel: ObservableObject {
     @Published var section: SidebarSection = .allApps
     @Published var apps: [WindowsApp] = []
+    @Published var storeApps: [WindowsApp] = []
     @Published var selectedAppID: UUID?
     @Published var searchQuery: String = ""
 
@@ -257,6 +258,7 @@ final class AppModel: ObservableObject {
 
         refreshRuntime()
         refreshCacheStats()
+        refreshStoreGames()
         refreshOutdatedHostBundlesAndIcons()
 
         if loadedSettings.acceptedTermsVersion >= TermsOfUse.currentVersion {
@@ -302,12 +304,16 @@ final class AppModel: ObservableObject {
         )
     }
 
+    var allVisibleApps: [WindowsApp] {
+        apps + storeApps
+    }
+
     var filteredApps: [WindowsApp] {
         let base: [WindowsApp]
         switch section {
-        case .allApps: base = apps
-        case .productivity: base = apps.filter { $0.kind == .application }
-        case .games: base = apps.filter { $0.kind == .game }
+        case .allApps: base = allVisibleApps
+        case .productivity: base = allVisibleApps.filter { $0.kind == .application }
+        case .games: base = allVisibleApps.filter { $0.kind == .game }
         case .settings: base = []
         }
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -317,7 +323,22 @@ final class AppModel: ObservableObject {
 
     var selectedApp: WindowsApp? {
         guard let selectedAppID else { return nil }
-        return apps.first { $0.id == selectedAppID }
+        return allVisibleApps.first { $0.id == selectedAppID }
+    }
+
+    func refreshStoreGames() {
+        let prefixes = prefixManager.allPrefixes
+        let savedApps = apps
+        Task.detached(priority: .utility) {
+            let discovered = StoreLibraryScanner.scan(prefixes: prefixes)
+            let savedNames = Set(savedApps.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
+            let mapped = discovered
+                .filter { !savedNames.contains($0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+                .map { $0.asWindowsApp() }
+            await MainActor.run { [weak self] in
+                self?.storeApps = mapped
+            }
+        }
     }
 
     func refreshSystemChecks() {
@@ -1000,8 +1021,12 @@ final class AppModel: ObservableObject {
 
         var updated = app
         updated.lastOpened = Date()
-        try? library.update(updated)
-        apps = library.apps
+        if library.app(id: updated.id) != nil {
+            try? library.update(updated)
+            apps = library.apps
+        } else if let idx = storeApps.firstIndex(where: { $0.id == updated.id }) {
+            storeApps[idx] = updated
+        }
 
         lastCrashByApp[app.id] = nil
         logsByApp[app.id] = []
