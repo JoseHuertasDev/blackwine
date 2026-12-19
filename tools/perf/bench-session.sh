@@ -113,7 +113,7 @@ fi
 
 # Resolve app + prefix from BlackWine's library.json when --app is used
 APP_NAME=""
-APP_FRAMEGEN_DEFAULT=1
+APP_FRAMEGEN_DEFAULT=0
 APP_METAL4_DEFAULT=1
 APP_METALFX_SPATIAL=0
 
@@ -170,7 +170,7 @@ g = match.get("graphics", {})
 print(f"APP_NAME={shlex.quote(match['name'])}")
 print(f"EXE_PATH={shlex.quote(str(exe))}")
 print(f"PREFIX_PATH_RESOLVED={shlex.quote(pfx_dir)}")
-print(f"APP_FRAMEGEN_DEFAULT={1 if g.get('frameGeneration', True) else 0}")
+print(f"APP_FRAMEGEN_DEFAULT={1 if g.get('frameGeneration', False) else 0}")
 print(f"APP_METAL4_DEFAULT={1 if g.get('preferMetal4', True) else 0}")
 print(f"APP_METALFX_SPATIAL={1 if g.get('metalFXUpscaling', False) else 0}")
 PY

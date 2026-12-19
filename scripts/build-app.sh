@@ -44,6 +44,7 @@ echo "==> Building BlackWine ($CONFIG, arm64-apple-macosx15.0)..."
   cd "$APP_PKG"
   swift build -c "$CONFIG" --product blackwine --triple arm64-apple-macosx15.0
   swift build -c "$CONFIG" --product blackwinectl --triple arm64-apple-macosx15.0
+  swift build -c "$CONFIG" --product blackwine-host --triple arm64-apple-macosx15.0
 )
 
 BIN_DIR="$(cd "$APP_PKG" && swift build -c "$CONFIG" --triple arm64-apple-macosx15.0 --show-bin-path)"
@@ -53,7 +54,8 @@ mkdir -p "$OUT_APP/Contents/MacOS" "$OUT_APP/Contents/Resources"
 
 cp "$BIN_DIR/blackwine" "$OUT_APP/Contents/MacOS/blackwine"
 cp "$BIN_DIR/blackwinectl" "$OUT_APP/Contents/MacOS/blackwinectl"
-chmod 755 "$OUT_APP/Contents/MacOS/blackwine" "$OUT_APP/Contents/MacOS/blackwinectl"
+cp "$BIN_DIR/blackwine-host" "$OUT_APP/Contents/MacOS/blackwine-host"
+chmod 755 "$OUT_APP/Contents/MacOS/blackwine" "$OUT_APP/Contents/MacOS/blackwinectl" "$OUT_APP/Contents/MacOS/blackwine-host"
 
 # Copy GPL-3.0 license and attribution notices into bundle Resources.
 cp "$APP_PKG/LICENSE" "$OUT_APP/Contents/Resources/LICENSE"
@@ -560,11 +562,13 @@ fi
 if [[ "$IDENTITY" != "-" ]]; then
   echo "==> Signing $OUT_APP with identity: $IDENTITY"
   codesign --force --options runtime --timestamp --sign "$IDENTITY" "$OUT_APP/Contents/MacOS/blackwinectl"
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" "$OUT_APP/Contents/MacOS/blackwine-host"
   codesign --force --options runtime --timestamp --sign "$IDENTITY" "$OUT_APP/Contents/MacOS/blackwine"
   codesign --force --options runtime --timestamp --sign "$IDENTITY" "$OUT_APP"
 else
   echo "==> Ad-hoc signing $OUT_APP"
   codesign --force --sign - "$OUT_APP/Contents/MacOS/blackwinectl"
+  codesign --force --sign - "$OUT_APP/Contents/MacOS/blackwine-host"
   codesign --force --sign - "$OUT_APP/Contents/MacOS/blackwine"
   codesign --force --sign - "$OUT_APP"
 fi

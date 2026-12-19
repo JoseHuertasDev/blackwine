@@ -1145,10 +1145,10 @@ struct BlackwineCoreTests {
             #expect(cmd.environment["MULLION_D3D12_METAL4"] == "0")
             #expect(cmd.environment["MULLION_D3D12_RAYTRACING"] == "0")
             #expect(cmd.environment["MULLION_AIRCONV_SKIP"] == "anisotropic-gradients,cbuffer-bounds,hoist-loads")
-            #expect(cmd.environment["DXMT_TEMP_O2"] == "2")
+            #expect(cmd.environment["DXMT_TEMP_O2"] == nil)
             #expect(cmd.environment["WINEDLLOVERRIDES"]?.contains("amd_fidelityfx_dx12=b") == true)
-            #expect(cmd.environment["ALLOY_FRAMEGEN"] == "1")
-            #expect(cmd.environment["DYLD_INSERT_LIBRARIES"] == runtime.alloyFrameGenDylib.path)
+            #expect(cmd.environment["ALLOY_FRAMEGEN"] == nil)
+            #expect(cmd.environment["DYLD_INSERT_LIBRARIES"] == nil)
         }
 
         let m4Backend = WineBackend(hostSilicon: .m4OrNewer)
@@ -1158,29 +1158,37 @@ struct BlackwineCoreTests {
         #expect(m4Cmd.environment["MULLION_AIRCONV_SKIP"] == nil)
         #expect(m4Cmd.environment["DXMT_TEMP_O2"] == nil)
         #expect(m4Cmd.environment["WINEDLLOVERRIDES"]?.contains("amd_fidelityfx_dx12=b") == true)
-        #expect(m4Cmd.environment["ALLOY_FRAMEGEN"] == "1")
+        #expect(m4Cmd.environment["ALLOY_FRAMEGEN"] == nil)
+        #expect(m4Cmd.environment["DYLD_INSERT_LIBRARIES"] == nil)
 
-        // Games enable Alloy FrameGen by default even if legacy GraphicsSettings had frameGeneration: false
+        // Alloy FrameGen is OFF by default even if legacy GraphicsSettings had frameGeneration: true
         let legacyGame = WindowsApp(
             name: "Legacy Game",
             kind: .game,
             folder: gameDir,
             executableRelativePath: "Spider-Man.exe",
             prefixID: prefix.id,
-            graphics: GraphicsSettings(profile: .maximum, preferMetal4: true, frameGeneration: false)
+            graphics: GraphicsSettings(profile: .maximum, preferMetal4: true, frameGeneration: true)
         )
         let defaultGameCmd = try m4Backend.launchCommand(for: legacyGame, prefix: prefix, runtime: runtime, logLevel: .standard)
-        #expect(defaultGameCmd.environment["ALLOY_FRAMEGEN"] == "1")
-        #expect(defaultGameCmd.environment["DYLD_INSERT_LIBRARIES"] == runtime.alloyFrameGenDylib.path)
+        #expect(defaultGameCmd.environment["ALLOY_FRAMEGEN"] == nil)
+        #expect(defaultGameCmd.environment["DYLD_INSERT_LIBRARIES"] == nil)
 
-        // Debug opt-out disables Alloy FrameGen cleanly
-        var debugDisabledGame = legacyGame
+        // Explicit opt-in enables Alloy FrameGen cleanly
+        var optInGame = legacyGame
+        optInGame.environment["BLACKWINE_ENABLE_FRAMEGEN"] = "1"
+        let optInCmd = try m4Backend.launchCommand(for: optInGame, prefix: prefix, runtime: runtime, logLevel: .standard)
+        #expect(optInCmd.environment["ALLOY_FRAMEGEN"] == "1")
+        #expect(optInCmd.environment["DYLD_INSERT_LIBRARIES"] == runtime.alloyFrameGenDylib.path)
+
+        // Debug opt-out overrides opt-in cleanly
+        var debugDisabledGame = optInGame
         debugDisabledGame.environment["BLACKWINE_DISABLE_FRAMEGEN"] = "1"
         let disabledCmd = try m4Backend.launchCommand(for: debugDisabledGame, prefix: prefix, runtime: runtime, logLevel: .standard)
         #expect(disabledCmd.environment["ALLOY_FRAMEGEN"] == nil)
         #expect(disabledCmd.environment["DYLD_INSERT_LIBRARIES"] == nil)
 
-        var alloyZeroGame = legacyGame
+        var alloyZeroGame = optInGame
         alloyZeroGame.environment["ALLOY_FRAMEGEN"] = "0"
         let zeroCmd = try m4Backend.launchCommand(for: alloyZeroGame, prefix: prefix, runtime: runtime, logLevel: .standard)
         #expect(zeroCmd.environment["DYLD_INSERT_LIBRARIES"] == nil)
@@ -1221,5 +1229,141 @@ struct BlackwineCoreTests {
         // Second pass should be a no-op when size and mtime match
         let second = WineBackend.syncCoreRuntimeDLLs(into: prefix, from: runtime)
         #expect(second == 0)
+    }
+
+    @Test("PEIconExtractor shapes square, irregular, and dark transparent icons into macOS squircles")
+    func macOSIconSquircleShaping() throws {
+        func makeRGBA(width: Int, height: Int, draw: (CGContext) -> Void) throws -> CGImage {
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let ctx = try #require(CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            draw(ctx)
+            return try #require(ctx.makeImage())
+        }
+
+        func pixelRGBA(_ image: CGImage, x: Int, y: Int) throws -> (r: UInt8, g: UInt8, b: UInt8, a: UInt8) {
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let w = image.width
+            let h = image.height
+            var buf = [UInt8](repeating: 0, count: w * h * 4)
+            let ok = buf.withUnsafeMutableBytes { raw -> Bool in
+                guard let ptr = raw.baseAddress,
+                      let ctx = CGContext(
+                          data: ptr,
+                          width: w,
+                          height: h,
+                          bitsPerComponent: 8,
+                          bytesPerRow: w * 4,
+                          space: cs,
+                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                      ) else { return false }
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+                return true
+            }
+            #expect(ok)
+            let off = (y * w + x) * 4
+            return (buf[off], buf[off + 1], buf[off + 2], buf[off + 3])
+        }
+
+        let outSize = 256
+        let insetPx = Int(Double(outSize) * 0.095)
+
+        // 1. Full-bleed opaque red square (e.g. Spider-Man style)
+        let redSquare = try makeRGBA(width: 256, height: 256) { ctx in
+            ctx.setFillColor(CGColor(red: 0.78, green: 0.08, blue: 0.08, alpha: 1.0))
+            ctx.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
+        }
+        let roundedRed = PEIconExtractor.renderMacOSAppIcon(redSquare, size: outSize)
+        #expect(try pixelRGBA(roundedRed, x: 2, y: 2).a == 0)
+        #expect(try pixelRGBA(roundedRed, x: insetPx + 2, y: insetPx + 2).a == 0)
+        let redMidEdge = try pixelRGBA(roundedRed, x: outSize / 2, y: insetPx + 8)
+        #expect(redMidEdge.a == 255)
+        #expect(redMidEdge.r > 150)
+
+        // 2. Wide irregular bright cyan bar with transparent margins
+        let wideShape = try makeRGBA(width: 256, height: 256) { ctx in
+            ctx.setFillColor(CGColor(red: 0.2, green: 0.85, blue: 0.95, alpha: 1.0))
+            ctx.fill(CGRect(x: 20, y: 96, width: 216, height: 64))
+        }
+        let roundedWide = PEIconExtractor.renderMacOSAppIcon(wideShape, size: outSize)
+        #expect(try pixelRGBA(roundedWide, x: 2, y: 2).a == 0)
+        #expect(try pixelRGBA(roundedWide, x: insetPx + 2, y: insetPx + 2).a == 0)
+        // Adaptive dark squircle plate fills mid-edge outside the bar
+        let plateTop = try pixelRGBA(roundedWide, x: outSize / 2, y: insetPx + 10)
+        #expect(plateTop.a == 255)
+        #expect(plateTop.r < 80)
+        // Center preserves bright cyan bar
+        let centerCyan = try pixelRGBA(roundedWide, x: outSize / 2, y: outSize / 2)
+        #expect(centerCyan.b > 200)
+
+        // 3. Dark black circle on transparent background -> gets light pearl squircle plate
+        let darkCircle = try makeRGBA(width: 256, height: 256) { ctx in
+            ctx.setFillColor(CGColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1.0))
+            ctx.fillEllipse(in: CGRect(x: 24, y: 24, width: 208, height: 208))
+        }
+        let roundedDark = PEIconExtractor.renderMacOSAppIcon(darkCircle, size: outSize)
+        let lightPlate = try pixelRGBA(roundedDark, x: outSize / 2, y: insetPx + 10)
+        #expect(lightPlate.a == 255)
+        #expect(lightPlate.r > 200 && lightPlate.g > 200 && lightPlate.b > 200)
+    }
+
+    @Test("MacAppShortcutGenerator upgrades legacy shell stubs to host binary and sets host dock env")
+    func hostBundleUpgradeAndEnv() throws {
+        let fm = FileManager.default
+        let exe = home.appendingPathComponent(".blackwine/targets/7zip/x/x64/7zFM.exe")
+        guard fm.fileExists(atPath: exe.path) else { return }
+
+        let tmp = fm.temporaryDirectory.appendingPathComponent("bw-host-upgrade-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tmp) }
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+
+        let fakeHost = tmp.appendingPathComponent("blackwine-host")
+        // Minimal Mach-O header magic so it is not detected as a `#!` shell stub
+        var fakeBinary = Data([0xCF, 0xFA, 0xED, 0xFE])
+        fakeBinary.append(Data(repeating: 0, count: 64))
+        try fakeBinary.write(to: fakeHost)
+        try fm.setAttributes([.posixPermissions: NSNumber(value: Int16(0o755))], ofItemAtPath: fakeHost.path)
+
+        let app = WindowsApp(
+            name: "7-Zip Test",
+            kind: .application,
+            folder: exe.deletingLastPathComponent(),
+            executableRelativePath: exe.lastPathComponent
+        )
+        let shortcutsDir = tmp.appendingPathComponent("Apps", isDirectory: true)
+        let iconCache = tmp.appendingPathComponent("Icons", isDirectory: true)
+
+        // Generate legacy shell-stub bundle first (without hostExecutablePath)
+        let legacy = try MacAppShortcutGenerator.generate(
+            for: app,
+            in: shortcutsDir,
+            iconCacheDirectory: iconCache,
+            blackwineExecutablePath: "/bin/echo",
+            hostExecutablePath: "/nonexistent/blackwine-host"
+        )
+        #expect(MacAppShortcutGenerator.hostLaunchExecutable(for: legacy.appBundleURL) == nil)
+
+        var appWithShortcut = app
+        appWithShortcut.shortcutAppPath = legacy.appBundleURL
+
+        let upgraded = try #require(MacAppShortcutGenerator.ensureHostBundle(
+            for: appWithShortcut,
+            cacheDirectory: tmp.appendingPathComponent("CacheApps", isDirectory: true),
+            iconCacheDirectory: iconCache,
+            hostExecutablePath: fakeHost.path
+        ))
+        let hostExec = try #require(MacAppShortcutGenerator.hostLaunchExecutable(for: upgraded.appBundleURL))
+        #expect(fm.isExecutableFile(atPath: hostExec.path))
+        let plistData = try Data(contentsOf: upgraded.appBundleURL.appendingPathComponent("Contents/Info.plist"))
+        let plist = try #require(PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any])
+        #expect(plist["LSMultipleInstancesProhibited"] as? Bool == true)
+        #expect(plist["BlackwineAppID"] as? String == app.id.uuidString)
     }
 }

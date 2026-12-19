@@ -169,6 +169,9 @@ ENTPLIST
   if [[ -f "$APP_BUNDLE/Contents/MacOS/blackwinectl" ]]; then
     codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/MacOS/blackwinectl"
   fi
+  if [[ -f "$APP_BUNDLE/Contents/MacOS/blackwine-host" ]]; then
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE/Contents/MacOS/blackwine-host"
+  fi
   codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
 else
   echo "warn: no Developer ID Application identity active; leaving ad-hoc signature (local testing only)" >&2

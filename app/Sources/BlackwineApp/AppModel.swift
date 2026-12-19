@@ -257,6 +257,7 @@ final class AppModel: ObservableObject {
 
         refreshRuntime()
         refreshCacheStats()
+        refreshOutdatedHostBundlesAndIcons()
 
         if loadedSettings.acceptedTermsVersion >= TermsOfUse.currentVersion {
             let client = self.telemetryClient
@@ -1012,6 +1013,7 @@ final class AppModel: ObservableObject {
         let telemetryClient = self.telemetryClient
         let enableAOT = settings.enableFEXAOT
         let logLevel = settings.logLevel
+        let customRuntimePath = settings.customRuntimePath?.path
         let appsSnapshot = self.apps
 
         let metricsDir = AppSettings.cachesDirectory.appendingPathComponent("metrics", isDirectory: true)
@@ -1033,7 +1035,7 @@ final class AppModel: ObservableObject {
                 }
                 PrefixManager.ensureFontSmoothingDefaults(in: prefix)
 
-                let cmd = try backend.launchCommand(
+                let directCmd = try backend.launchCommand(
                     for: app,
                     extraFileArguments: extraFiles,
                     prefix: prefix,
@@ -1041,6 +1043,28 @@ final class AppModel: ObservableObject {
                     logLevel: logLevel,
                     metricsOutputURL: metricsURL
                 )
+
+                let cmd: LaunchCommand
+                if let hostBundle = MacAppShortcutGenerator.ensureHostBundle(for: app),
+                   let hostExec = MacAppShortcutGenerator.hostLaunchExecutable(for: hostBundle.appBundleURL) {
+                    var hostEnv: [String: String] = [
+                        "BLACKWINE_HOST_MANAGED": "1",
+                        "BLACKWINE_METRICS_OUT": metricsURL.path,
+                    ]
+                    if let customRuntimePath, !customRuntimePath.isEmpty {
+                        hostEnv["BLACKWINE_RUNTIME"] = customRuntimePath
+                    }
+                    cmd = LaunchCommand(
+                        executable: hostExec,
+                        arguments: ["--host-launch", app.id.uuidString] + extraFiles.map(\.path),
+                        environment: hostEnv,
+                        workingDirectory: WineBackend.resolvedWorkingDirectory(for: app),
+                        waitsForChildProcesses: true,
+                        notes: directCmd.notes
+                    )
+                } else {
+                    cmd = directCmd
+                }
 
                 let prefixPath = prefix.path.path
                 let sampler = Task.detached(priority: .utility) {
@@ -1081,19 +1105,8 @@ final class AppModel: ObservableObject {
                             monitor.cancelSampler()
                             Task.detached(priority: .utility) { [weak self] in
                                 let otherActive = Self.activeAppIDs(in: prefix.id, excluding: app.id, apps: appsSnapshot, tracker: tracker)
-                                if otherActive.isEmpty &&
-                                    !PrefixProcessInspector.hasInteractiveProcess(inPrefix: prefixPath) &&
-                                    !PrefixProcessInspector.processes(inPrefix: prefixPath).isEmpty {
-                                    let killSession = LaunchSession(command: backend.stopPrefixCommand(prefix: prefix, runtime: runtime))
-                                    try? killSession.start()
-                                    killSession.waitUntilExit(timeout: 2.0)
-                                    if !PrefixProcessInspector.processes(inPrefix: prefixPath).isEmpty {
-                                        let forceKill = LaunchSession(command: backend.forceStopPrefixCommand(prefix: prefix, runtime: runtime))
-                                        try? forceKill.start()
-                                        forceKill.waitUntilExit(timeout: 1.5)
-                                        PrefixProcessInspector.terminateRemainingProcesses(inPrefix: prefixPath, grace: 1.0)
-                                    }
-                                    PrefixManager.clearStaleCrashMarkers(in: prefix)
+                                if otherActive.isEmpty {
+                                    backend.cleanupOrphanedPrefixProcessesIfIdle(prefix: prefix, runtime: runtime)
                                 }
 
                                 let metrics = MullionMetricsSnapshot.load(from: metricsURL)
@@ -1327,6 +1340,40 @@ final class AppModel: ObservableObject {
                 title: t(en: "Could not save", es: "No se pudo guardar"),
                 message: error.localizedDescription
             )
+        }
+    }
+
+    private func refreshOutdatedHostBundlesAndIcons() {
+        let currentApps = self.apps
+        let library = self.library
+        Task.detached(priority: .utility) { [weak self] in
+            var changed = false
+            for app in currentApps {
+                guard FileManager.default.fileExists(atPath: app.executableURL.path) else { continue }
+                let hadShortcut = app.shortcutAppPath != nil
+                if let generated = MacAppShortcutGenerator.ensureHostBundle(for: app) {
+                    var updated = app
+                    var appChanged = false
+                    if hadShortcut && updated.shortcutAppPath != generated.appBundleURL {
+                        updated.shortcutAppPath = generated.appBundleURL
+                        appChanged = true
+                    }
+                    if let png = generated.iconPNGURL, updated.iconPNGPath != png {
+                        updated.iconPNGPath = png
+                        appChanged = true
+                    }
+                    if appChanged {
+                        try? library.update(updated)
+                    }
+                    changed = true
+                }
+            }
+            if changed {
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.apps = self.library.apps
+                }
+            }
         }
     }
 

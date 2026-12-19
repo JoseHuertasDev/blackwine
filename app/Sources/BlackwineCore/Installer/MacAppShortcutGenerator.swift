@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import CoreServices
 import Foundation
 
 /// Generates lightweight macOS `.app` launcher bundles in `~/Applications/BlackWine/<Name>.app`
-/// so installed Windows apps appear in Finder, Spotlight, Launchpad, and Dock with their real PE icon.
+/// so installed Windows apps appear in Finder, Spotlight, Launchpad, and Dock with their real
+/// rounded macOS PE icon both while running and in Dock Recent Apps / pinned tiles.
 public enum MacAppShortcutGenerator {
+    public static let currentBundleFormatVersion = "2"
+
     public struct GeneratedShortcut: Equatable, Sendable {
         public var appBundleURL: URL
         public var iconPNGURL: URL?
@@ -16,7 +20,8 @@ public enum MacAppShortcutGenerator {
         in directory: URL = AppSettings.shortcutsDirectory,
         iconCacheDirectory: URL = AppSettings.cachesDirectory.appendingPathComponent("icons", isDirectory: true),
         fallbackICNSURL: URL? = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
-        blackwineExecutablePath: String? = nil
+        blackwineExecutablePath: String? = nil,
+        hostExecutablePath: String? = nil
     ) throws -> GeneratedShortcut {
         let fm = FileManager.default
         let safeBundleName = sanitizeBundleName(app.name)
@@ -34,7 +39,7 @@ public enum MacAppShortcutGenerator {
             throw BlackwineError.shortcutFailed(error.localizedDescription)
         }
 
-        // Extract icon from the PE executable (pure Swift .rsrc → .icns + cached .png).
+        // Extract and shape icon from the PE executable into a macOS squircle (.icns + cached .png).
         let icnsDest = resourcesDir.appendingPathComponent("AppIcon.icns")
         let pngDest = iconCacheDirectory.appendingPathComponent("\(app.id.uuidString).png")
         var savedPNG: URL?
@@ -52,7 +57,7 @@ public enum MacAppShortcutGenerator {
         }
 
         // Write Info.plist
-        let category = app.kind == .game ? "public.app-category.games" : "public.app-category.productivity"
+        let category = app.kind == .game ? "public.app-category.games" : "public.app-category.utilities"
         let bundleID = "io.blackwine.shortcut.\(slug)"
         var plist: [String: Any] = [
             "CFBundleName": app.name,
@@ -65,6 +70,7 @@ public enum MacAppShortcutGenerator {
             "CFBundleVersion": "1",
             "LSMinimumSystemVersion": "27.0",
             "LSApplicationCategoryType": category,
+            "LSMultipleInstancesProhibited": true,
             "NSHighResolutionCapable": true,
             "BlackwineAppID": app.id.uuidString,
             "BlackwineTargetExecutable": app.executableURL.path,
@@ -77,6 +83,11 @@ public enum MacAppShortcutGenerator {
                 ]
             ],
         ]
+        if Bundle.main.bundleIdentifier == "io.blackwine.app" {
+            plist["BlackwineParentAppPath"] = Bundle.main.bundleURL.path
+        } else if fm.fileExists(atPath: "/Applications/BlackWine.app") {
+            plist["BlackwineParentAppPath"] = "/Applications/BlackWine.app"
+        }
         if app.kind == .game {
             plist["LSSupportsGameMode"] = true
             plist["GCSupportsGameMode"] = true
@@ -90,44 +101,131 @@ public enum MacAppShortcutGenerator {
             throw BlackwineError.shortcutFailed("No se pudo escribir Info.plist: \(error.localizedDescription)")
         }
 
-        // Write lightweight executable stub that invokes blackwinectl / blackwine --launch <UUID>
-        // forwarding any dropped or opened Mac files directly (converted to Z:\... inside blackwine).
-        let preferredExec = blackwineExecutablePath ?? resolveLauncherExecutable()
-        let escapedExec = preferredExec.replacingOccurrences(of: "'", with: "'\\''")
-        let launcherScript = """
-        #!/bin/sh
-        set -e
-        APP_ID="\(app.id.uuidString)"
-        if [ -x '\(escapedExec)' ]; then
-          exec '\(escapedExec)' --launch "$APP_ID" "$@"
-        fi
-        for CANDIDATE in \
-          "/Applications/BlackWine.app/Contents/MacOS/blackwinectl" \
-          "$HOME/Applications/BlackWine.app/Contents/MacOS/blackwinectl" \
-          "/Applications/BlackWine.app/Contents/MacOS/blackwine" \
-          "$HOME/Applications/BlackWine.app/Contents/MacOS/blackwine" \
-          "/Applications/blackwine.app/Contents/MacOS/blackwinectl" \
-          "$HOME/Applications/blackwine.app/Contents/MacOS/blackwinectl" \
-          "/Applications/blackwine.app/Contents/MacOS/blackwine" \
-          "$HOME/Applications/blackwine.app/Contents/MacOS/blackwine"; do
-          if [ -x "$CANDIDATE" ]; then
-            exec "$CANDIDATE" --launch "$APP_ID" "$@"
-          fi
-        done
-        exec /usr/bin/open -a BlackWine --args --launch "$APP_ID" "$@"
-        """
-
         let execURL = macOSDir.appendingPathComponent(slug)
-        do {
-            try Data(launcherScript.utf8).write(to: execURL, options: .atomic)
-            try fm.setAttributes([.posixPermissions: NSNumber(value: Int16(0o755))], ofItemAtPath: execURL.path)
-        } catch {
-            throw BlackwineError.shortcutFailed("No se pudo crear el ejecutable del lanzador: \(error.localizedDescription)")
+        let resolvedHost = hostExecutablePath ?? resolveHostExecutable()
+        if let resolvedHost, fm.isExecutableFile(atPath: resolvedHost) {
+            do {
+                // Copy raw Mach-O bytes without carrying over com.apple.quarantine from BlackWine.app,
+                // then strip the parent app's Developer ID CodeDirectory and ad-hoc sign for this bundle.
+                let hostBytes = try Data(contentsOf: URL(fileURLWithPath: resolvedHost))
+                try hostBytes.write(to: execURL, options: .atomic)
+                try fm.setAttributes([.posixPermissions: NSNumber(value: Int16(0o755))], ofItemAtPath: execURL.path)
+                adHocSignGeneratedBundle(bundleURL: bundleURL, executableURL: execURL)
+            } catch {
+                throw BlackwineError.shortcutFailed("No se pudo crear el ejecutable del lanzador: \(error.localizedDescription)")
+            }
+        } else {
+            // Fallback shell stub when blackwine-host binary is unavailable (e.g. standalone core tests).
+            let preferredExec = blackwineExecutablePath ?? resolveLauncherExecutable()
+            let escapedExec = preferredExec.replacingOccurrences(of: "'", with: "'\\''")
+            let launcherScript = """
+            #!/bin/sh
+            set -e
+            APP_ID="\(app.id.uuidString)"
+            if [ -x '\(escapedExec)' ]; then
+              exec '\(escapedExec)' --launch "$APP_ID" "$@"
+            fi
+            for CANDIDATE in \
+              "/Applications/BlackWine.app/Contents/MacOS/blackwinectl" \
+              "$HOME/Applications/BlackWine.app/Contents/MacOS/blackwinectl" \
+              "/Applications/BlackWine.app/Contents/MacOS/blackwine" \
+              "$HOME/Applications/BlackWine.app/Contents/MacOS/blackwine" \
+              "/Applications/blackwine.app/Contents/MacOS/blackwinectl" \
+              "$HOME/Applications/blackwine.app/Contents/MacOS/blackwinectl" \
+              "/Applications/blackwine.app/Contents/MacOS/blackwine" \
+              "$HOME/Applications/blackwine.app/Contents/MacOS/blackwine"; do
+              if [ -x "$CANDIDATE" ]; then
+                exec "$CANDIDATE" --launch "$APP_ID" "$@"
+              fi
+            done
+            exec /usr/bin/open -a BlackWine --args --launch "$APP_ID" "$@"
+            """
+            do {
+                try Data(launcherScript.utf8).write(to: execURL, options: .atomic)
+                try fm.setAttributes([.posixPermissions: NSNumber(value: Int16(0o755))], ofItemAtPath: execURL.path)
+            } catch {
+                throw BlackwineError.shortcutFailed("No se pudo crear el ejecutable del lanzador: \(error.localizedDescription)")
+            }
         }
 
-        // Touch bundle modification date so Finder refreshes the icon immediately.
+        let markerURL = resourcesDir.appendingPathComponent(".bw-host-version")
+        try? Data(currentBundleFormatVersion.utf8).write(to: markerURL, options: .atomic)
+
+        // Touch bundle modification date and refresh LaunchServices so Finder/Dock see the new icon immediately.
         try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: bundleURL.path)
+        LSRegisterURL(bundleURL as CFURL, true)
         return GeneratedShortcut(appBundleURL: bundleURL, iconPNGURL: savedPNG, iconICNSURL: savedICNS)
+    }
+
+    /// Ensures an up-to-date native Cocoa host `.app` bundle exists for `app` (upgrading legacy shell-stub
+    /// shortcuts and unrounded icons in place, or creating a cache-only bundle when the user disabled shortcuts).
+    @discardableResult
+    public static func ensureHostBundle(
+        for app: WindowsApp,
+        cacheDirectory: URL = AppSettings.cachesDirectory.appendingPathComponent("HostApps", isDirectory: true),
+        iconCacheDirectory: URL = AppSettings.cachesDirectory.appendingPathComponent("icons", isDirectory: true),
+        hostExecutablePath: String? = nil
+    ) -> GeneratedShortcut? {
+        let fm = FileManager.default
+        let targetDirectory: URL
+        if let shortcut = app.shortcutAppPath {
+            targetDirectory = shortcut.deletingLastPathComponent()
+        } else {
+            targetDirectory = cacheDirectory
+        }
+        let safeBundleName = sanitizeBundleName(app.name)
+        let bundleURL = targetDirectory.appendingPathComponent("\(safeBundleName).app", isDirectory: true)
+        let icnsURL = bundleURL.appendingPathComponent("Contents/Resources/AppIcon.icns")
+        let pngURL = iconCacheDirectory.appendingPathComponent("\(app.id.uuidString).png")
+        let markerURL = bundleURL.appendingPathComponent("Contents/Resources/.bw-host-version")
+        let resolvedHost = hostExecutablePath ?? resolveHostExecutable()
+
+        if let marker = try? String(contentsOf: markerURL, encoding: .utf8),
+           marker == currentBundleFormatVersion,
+           let execURL = hostLaunchExecutable(for: bundleURL),
+           fm.isExecutableFile(atPath: execURL.path) {
+            var binaryCurrent = true
+            if let resolvedHost,
+               let hostAttrs = try? fm.attributesOfItem(atPath: resolvedHost),
+               let execAttrs = try? fm.attributesOfItem(atPath: execURL.path),
+               let hostSize = hostAttrs[.size] as? NSNumber,
+               let execSize = execAttrs[.size] as? NSNumber,
+               hostSize != execSize {
+                binaryCurrent = false
+            } else if resolvedHost != nil, isShellScriptStub(execURL) {
+                binaryCurrent = false
+            }
+            if binaryCurrent {
+                return GeneratedShortcut(
+                    appBundleURL: bundleURL,
+                    iconPNGURL: fm.fileExists(atPath: pngURL.path) ? pngURL : nil,
+                    iconICNSURL: fm.fileExists(atPath: icnsURL.path) ? icnsURL : nil
+                )
+            }
+        }
+
+        return try? generate(
+            for: app,
+            in: targetDirectory,
+            iconCacheDirectory: iconCacheDirectory,
+            hostExecutablePath: resolvedHost
+        )
+    }
+
+    public static func hostLaunchExecutable(for bundleURL: URL) -> URL? {
+        let plistURL = bundleURL.appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let dict = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+              let execName = dict["CFBundleExecutable"] as? String,
+              !execName.isEmpty else {
+            return nil
+        }
+        let execURL = bundleURL.appendingPathComponent("Contents/MacOS/\(execName)")
+        guard FileManager.default.isExecutableFile(atPath: execURL.path),
+              !isShellScriptStub(execURL) else {
+            return nil
+        }
+        return execURL
     }
 
     public static func remove(at bundleURL: URL) {
@@ -136,11 +234,52 @@ public enum MacAppShortcutGenerator {
         }
     }
 
+    private static func isShellScriptStub(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let header = (try? handle.read(upToCount: 2)) ?? Data()
+        return header == Data("#!".utf8)
+    }
+
+    private static func adHocSignGeneratedBundle(bundleURL: URL, executableURL: URL) {
+        let strip = Process()
+        strip.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        strip.arguments = ["--remove-signature", executableURL.path]
+        strip.standardOutput = FileHandle.nullDevice
+        strip.standardError = FileHandle.nullDevice
+        try? strip.run()
+        strip.waitUntilExit()
+
+        let sign = Process()
+        sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+        sign.arguments = ["--force", "--sign", "-", bundleURL.path]
+        sign.standardOutput = FileHandle.nullDevice
+        sign.standardError = FileHandle.nullDevice
+        try? sign.run()
+        sign.waitUntilExit()
+    }
+
     private static func sanitizeBundleName(_ raw: String) -> String {
         let forbidden = CharacterSet(charactersIn: "/:\\")
         let cleaned = raw.components(separatedBy: forbidden).joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return cleaned.isEmpty ? "Windows App" : cleaned
+    }
+
+    private static func resolveHostExecutable() -> String? {
+        let fm = FileManager.default
+        if let sibling = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("blackwine-host"),
+           fm.isExecutableFile(atPath: sibling.path) {
+            return sibling.path
+        }
+        let home = fm.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "/Applications/BlackWine.app/Contents/MacOS/blackwine-host",
+            "\(home)/Applications/BlackWine.app/Contents/MacOS/blackwine-host",
+            "/Applications/blackwine.app/Contents/MacOS/blackwine-host",
+            "\(home)/Applications/blackwine.app/Contents/MacOS/blackwine-host",
+        ]
+        return candidates.first { fm.isExecutableFile(atPath: $0) }
     }
 
     private static func resolveLauncherExecutable() -> String {

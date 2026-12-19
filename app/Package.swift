@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .executable(name: "blackwine", targets: ["BlackwineApp"]),
         .executable(name: "blackwinectl", targets: ["BlackwineCLI"]),
+        .executable(name: "blackwine-host", targets: ["BlackwineHost"]),
         .library(name: "BlackwineCore", targets: ["BlackwineCore"]),
     ],
     targets: [
@@ -19,6 +20,10 @@ let package = Package(
         ),
         .executableTarget(
             name: "BlackwineCLI",
+            dependencies: ["BlackwineCore"]
+        ),
+        .executableTarget(
+            name: "BlackwineHost",
             dependencies: ["BlackwineCore"]
         ),
         .testTarget(

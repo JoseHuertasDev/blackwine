@@ -283,20 +283,7 @@ struct BlackwineApp: App {
         let finalState = session.waitUntilExit()
         let peakRam = PrefixResourceSampler.currentResidentBytes(inPrefix: prefix.path.path)
 
-        let prefixPath = prefix.path.path
-        if !PrefixProcessInspector.hasInteractiveProcess(inPrefix: prefixPath) &&
-            !PrefixProcessInspector.processes(inPrefix: prefixPath).isEmpty {
-            let killSession = LaunchSession(command: backend.stopPrefixCommand(prefix: prefix, runtime: runtime))
-            try? killSession.start()
-            killSession.waitUntilExit(timeout: 2.0)
-            if !PrefixProcessInspector.processes(inPrefix: prefixPath).isEmpty {
-                let forceKill = LaunchSession(command: backend.forceStopPrefixCommand(prefix: prefix, runtime: runtime))
-                try? forceKill.start()
-                forceKill.waitUntilExit(timeout: 1.5)
-                PrefixProcessInspector.terminateRemainingProcesses(inPrefix: prefixPath, grace: 1.0)
-            }
-            PrefixManager.clearStaleCrashMarkers(in: prefix)
-        }
+        backend.cleanupOrphanedPrefixProcessesIfIdle(prefix: prefix, runtime: runtime)
 
         if settings.acceptedTermsVersion >= TermsOfUse.currentVersion,
            TelemetryClient.configuredEndpoint() != nil {

@@ -87,9 +87,11 @@ public enum PEIconExtractor {
             throw BlackwineError.iconExtractionFailed("No se encontraron íconos decodificables en .rsrc.")
         }
 
-        let png256 = try encodePNG(renderSquare(best.image, size: max(256, min(best.width, 512))))
+        let pngSize = max(512, min(best.width, 512))
+        let pngImage = renderMacOSAppIcon(best.image, size: pngSize)
+        let pngData = try encodePNG(pngImage)
         let icns = try encodeICNS(from: best.image)
-        return ExtractedIcon(pngData: png256, icnsData: icns, width: best.image.width, height: best.image.height)
+        return ExtractedIcon(pngData: pngData, icnsData: icns, width: best.image.width, height: best.image.height)
     }
 
     public static func writeICNS(from executableURL: URL, to destinationURL: URL) throws -> ExtractedIcon {
@@ -241,7 +243,7 @@ public enum PEIconExtractor {
         ]
         var body = Data()
         for slot in slots {
-            let scaled = renderSquare(image, size: slot.size)
+            let scaled = renderMacOSAppIcon(image, size: slot.size)
             let png = try encodePNG(scaled)
             let chunkLen = UInt32(8 + png.count)
             body.append(contentsOf: slot.fourCC.utf8)
@@ -254,6 +256,281 @@ public enum PEIconExtractor {
         icns.append(contentsOf: bigEndianBytes(totalLen))
         icns.append(body)
         return icns
+    }
+
+    /// Shapes any Windows icon (full-bleed square, circle, or irregular cutout) into a
+    /// macOS-standard rounded squircle icon matching native Dock and Finder proportions.
+    public static func renderMacOSAppIcon(_ image: CGImage, size: Int) -> CGImage {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return image
+        }
+        ctx.interpolationQuality = .high
+
+        let s = CGFloat(size)
+        let inset = s * 0.095
+        let squircleRect = CGRect(x: inset, y: inset, width: s - inset * 2, height: s - inset * 2)
+        let squirclePath = continuousSquirclePath(in: squircleRect)
+
+        let analysis = analyzeIconArtwork(image)
+        let artwork = analysis.trimmedImage ?? image
+        let aw = CGFloat(max(artwork.width, 1))
+        let ah = CGFloat(max(artwork.height, 1))
+
+        ctx.saveGState()
+        ctx.addPath(squirclePath)
+        ctx.clip()
+
+        if analysis.isFullBleedTile {
+            if let fillColor = analysis.edgeFillColor {
+                ctx.setFillColor(fillColor)
+                ctx.fill(squircleRect)
+            }
+            let overfill: CGFloat = analysis.opaqueCornerCount >= 3 ? 1.0 : 1.06
+            let scale = max(squircleRect.width / aw, squircleRect.height / ah) * overfill
+            let drawW = aw * scale
+            let drawH = ah * scale
+            let drawRect = CGRect(
+                x: squircleRect.midX - drawW / 2,
+                y: squircleRect.midY - drawH / 2,
+                width: drawW,
+                height: drawH
+            )
+            ctx.draw(artwork, in: drawRect)
+        } else {
+            let useLightPlate = analysis.averageLuminance < 0.34
+            let topColor = useLightPlate
+                ? CGColor(red: 0.97, green: 0.97, blue: 0.985, alpha: 1.0)
+                : CGColor(red: 0.165, green: 0.17, blue: 0.195, alpha: 1.0)
+            let bottomColor = useLightPlate
+                ? CGColor(red: 0.89, green: 0.90, blue: 0.925, alpha: 1.0)
+                : CGColor(red: 0.07, green: 0.075, blue: 0.09, alpha: 1.0)
+            if let grad = CGGradient(
+                colorsSpace: colorSpace,
+                colors: [topColor, bottomColor] as CFArray,
+                locations: [0.0, 1.0]
+            ) {
+                ctx.drawLinearGradient(
+                    grad,
+                    start: CGPoint(x: squircleRect.midX, y: squircleRect.maxY),
+                    end: CGPoint(x: squircleRect.midX, y: squircleRect.minY),
+                    options: []
+                )
+            } else {
+                ctx.setFillColor(bottomColor)
+                ctx.fill(squircleRect)
+            }
+
+            let innerRect = squircleRect.insetBy(dx: squircleRect.width * 0.14, dy: squircleRect.height * 0.14)
+            let scale = min(innerRect.width / aw, innerRect.height / ah)
+            let drawW = aw * scale
+            let drawH = ah * scale
+            let drawRect = CGRect(
+                x: innerRect.midX - drawW / 2,
+                y: innerRect.midY - drawH / 2,
+                width: drawW,
+                height: drawH
+            )
+            ctx.draw(artwork, in: drawRect)
+        }
+
+        ctx.restoreGState()
+
+        // Specular hairline rim matching macOS / BlackWine native icons.
+        ctx.addPath(squirclePath)
+        let rimColor = analysis.isFullBleedTile || analysis.averageLuminance >= 0.34
+            ? CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.15)
+            : CGColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.10)
+        ctx.setStrokeColor(rimColor)
+        ctx.setLineWidth(max(1.0, s * 0.008))
+        ctx.strokePath()
+
+        return ctx.makeImage() ?? image
+    }
+
+    private struct IconArtworkAnalysis {
+        let trimmedImage: CGImage?
+        let isFullBleedTile: Bool
+        let opaqueCornerCount: Int
+        let averageLuminance: Double
+        let edgeFillColor: CGColor?
+    }
+
+    private static func analyzeIconArtwork(_ image: CGImage) -> IconArtworkAnalysis {
+        let w = image.width
+        let h = image.height
+        guard w > 0, h > 0 else {
+            return IconArtworkAnalysis(
+                trimmedImage: nil,
+                isFullBleedTile: false,
+                opaqueCornerCount: 0,
+                averageLuminance: 0.5,
+                edgeFillColor: nil
+            )
+        }
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bytesPerRow = w * 4
+        var buffer = [UInt8](repeating: 0, count: bytesPerRow * h)
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        let drew = buffer.withUnsafeMutableBytes { raw -> Bool in
+            guard let ptr = raw.baseAddress,
+                  let ctx = CGContext(
+                      data: ptr,
+                      width: w,
+                      height: h,
+                      bitsPerComponent: 8,
+                      bytesPerRow: bytesPerRow,
+                      space: colorSpace,
+                      bitmapInfo: bitmapInfo
+                  ) else { return false }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drew else {
+            return IconArtworkAnalysis(
+                trimmedImage: nil,
+                isFullBleedTile: false,
+                opaqueCornerCount: 0,
+                averageLuminance: 0.5,
+                edgeFillColor: nil
+            )
+        }
+
+        var minX = w, minY = h, maxX = -1, maxY = -1
+        for y in 0..<h {
+            let row = y * bytesPerRow
+            for x in 0..<w {
+                let a = buffer[row + x * 4 + 3]
+                if a > 12 {
+                    if x < minX { minX = x }
+                    if x > maxX { maxX = x }
+                    if y < minY { minY = y }
+                    if y > maxY { maxY = y }
+                }
+            }
+        }
+
+        guard maxX >= minX, maxY >= minY else {
+            return IconArtworkAnalysis(
+                trimmedImage: nil,
+                isFullBleedTile: false,
+                opaqueCornerCount: 0,
+                averageLuminance: 0.5,
+                edgeFillColor: nil
+            )
+        }
+
+        let cropW = maxX - minX + 1
+        let cropH = maxY - minY + 1
+        var opaqueCount = 0
+        var lumSum = 0.0
+        var alphaSum = 0.0
+        var edgeR = 0.0, edgeG = 0.0, edgeB = 0.0, edgeA = 0.0
+        let borderBand = max(1, min(cropW, cropH) / 16)
+
+        for y in minY...maxY {
+            let row = y * bytesPerRow
+            let relY = y - minY
+            let onYEdge = relY < borderBand || relY >= cropH - borderBand
+            for x in minX...maxX {
+                let off = row + x * 4
+                let r = Double(buffer[off])
+                let g = Double(buffer[off + 1])
+                let b = Double(buffer[off + 2])
+                let a = Double(buffer[off + 3])
+                if buffer[off + 3] >= 200 {
+                    opaqueCount += 1
+                }
+                if buffer[off + 3] > 12 {
+                    lumSum += 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    alphaSum += a
+                    let relX = x - minX
+                    if onYEdge || relX < borderBand || relX >= cropW - borderBand {
+                        edgeR += r
+                        edgeG += g
+                        edgeB += b
+                        edgeA += a
+                    }
+                }
+            }
+        }
+
+        let totalPixels = max(1, cropW * cropH)
+        let opaqueFraction = Double(opaqueCount) / Double(totalPixels)
+        let aspect = Double(max(cropW, cropH)) / Double(max(1, min(cropW, cropH)))
+        let avgLum = alphaSum > 0 ? (lumSum / alphaSum) : 0.5
+
+        let cornerWindow = max(1, min(cropW, cropH) / 14)
+        let cornerBoxes: [(Range<Int>, Range<Int>)] = [
+            (minX..<(minX + cornerWindow), minY..<(minY + cornerWindow)),
+            ((maxX - cornerWindow + 1)..<(maxX + 1), minY..<(minY + cornerWindow)),
+            (minX..<(minX + cornerWindow), (maxY - cornerWindow + 1)..<(maxY + 1)),
+            ((maxX - cornerWindow + 1)..<(maxX + 1), (maxY - cornerWindow + 1)..<(maxY + 1)),
+        ]
+        var opaqueCorners = 0
+        for (rx, ry) in cornerBoxes {
+            var sum = 0
+            var count = 0
+            for y in ry {
+                let row = y * bytesPerRow
+                for x in rx {
+                    sum += Int(buffer[row + x * 4 + 3])
+                    count += 1
+                }
+            }
+            if count > 0 && (sum / count) >= 200 {
+                opaqueCorners += 1
+            }
+        }
+
+        let isFullBleed = aspect <= 1.18 && opaqueFraction >= 0.88
+        let edgeFill: CGColor? = edgeA > 0
+            ? CGColor(
+                red: CGFloat(edgeR / edgeA),
+                green: CGFloat(edgeG / edgeA),
+                blue: CGFloat(edgeB / edgeA),
+                alpha: 1.0
+            )
+            : nil
+
+        // Make a fresh CGImage from the clean RGBA buffer so cropping never depends on exotic pixel formats.
+        let trimmed: CGImage? = buffer.withUnsafeMutableBytes { raw in
+            guard let ptr = raw.baseAddress,
+                  let ctx = CGContext(
+                      data: ptr,
+                      width: w,
+                      height: h,
+                      bitsPerComponent: 8,
+                      bytesPerRow: bytesPerRow,
+                      space: colorSpace,
+                      bitmapInfo: bitmapInfo
+                  ),
+                  let full = ctx.makeImage() else { return nil }
+            return full.cropping(to: CGRect(x: minX, y: minY, width: cropW, height: cropH))
+        }
+
+        return IconArtworkAnalysis(
+            trimmedImage: trimmed,
+            isFullBleedTile: isFullBleed,
+            opaqueCornerCount: opaqueCorners,
+            averageLuminance: avgLum,
+            edgeFillColor: edgeFill
+        )
+    }
+
+    private static func continuousSquirclePath(in rect: CGRect) -> CGPath {
+        let radius = min(rect.width, rect.height) * 0.225
+        return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
     }
 
     public static func renderSquare(_ image: CGImage, size: Int) -> CGImage {

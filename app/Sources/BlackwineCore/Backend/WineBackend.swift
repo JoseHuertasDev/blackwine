@@ -61,10 +61,22 @@ public struct WineBackend: Sendable {
         if let bundled = Bundle.main.resourceURL?.appendingPathComponent("runtime", isDirectory: true) {
             candidates.append((.bundled, bundled))
         }
+        if let parentBundle = Bundle.main.object(forInfoDictionaryKey: "BlackwineParentAppPath") as? String,
+           !parentBundle.isEmpty {
+            let parentRuntime = URL(fileURLWithPath: parentBundle, isDirectory: true)
+                .appendingPathComponent("Contents/Resources/runtime", isDirectory: true)
+            candidates.append((.bundled, parentRuntime))
+        }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        for appURL in [
+            URL(fileURLWithPath: "/Applications/BlackWine.app", isDirectory: true),
+            home.appendingPathComponent("Applications/BlackWine.app", isDirectory: true),
+        ] {
+            candidates.append((.bundled, appURL.appendingPathComponent("Contents/Resources/runtime", isDirectory: true)))
+        }
         let downloaded = AppSettings.supportDirectory.appendingPathComponent("runtime", isDirectory: true)
         candidates.append((.downloaded, downloaded))
-        let devHome = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".blackwine/runtime", isDirectory: true)
+        let devHome = home.appendingPathComponent(".blackwine/runtime", isDirectory: true)
         candidates.append((.devHome, devHome))
         return candidates
     }
@@ -474,7 +486,8 @@ public struct WineBackend: Sendable {
         prefix: WinePrefix,
         runtime: WineRuntime,
         logLevel: LogLevel = .standard,
-        metricsOutputURL: URL? = nil
+        metricsOutputURL: URL? = nil,
+        hostPID: Int32? = nil
     ) throws -> LaunchCommand {
         guard runtime.isNativeArm64 else { throw BlackwineError.runtimeNotArm64(path: runtime.wineBinary.path) }
         guard FileManager.default.isExecutableFile(atPath: runtime.wineBinary.path) else {
@@ -523,7 +536,6 @@ public struct WineBackend: Sendable {
             if preM4 {
                 env["MULLION_D3D12_RAYTRACING"] = "0"
                 env["MULLION_AIRCONV_SKIP"] = "anisotropic-gradients,cbuffer-bounds,hoist-loads"
-                env["DXMT_TEMP_O2"] = "2"
             }
             if runtime.hasFidelityFXStandIn {
                 env["WINEDLLOVERRIDES"] = Self.mergeDLLOverrides(env["WINEDLLOVERRIDES"], adding: "amd_fidelityfx_dx12=b")
@@ -536,7 +548,13 @@ public struct WineBackend: Sendable {
                 app.environment["BLACKWINE_DISABLE_FRAMEGEN"] == "1" ||
                 app.environment["ALLOY_FRAMEGEN"] == "0" ||
                 ProcessInfo.processInfo.environment["BLACKWINE_DISABLE_FRAMEGEN"] == "1"
-            let wantsFrameGen = !frameGenDebugDisabled && (app.kind == .game || app.graphics.frameGeneration)
+            // Alloy FrameGen is opt-in only for now due to visual glitches; keep OFF by default
+            // even for existing library entries that stored frameGeneration: true.
+            let frameGenOptIn =
+                app.environment["BLACKWINE_ENABLE_FRAMEGEN"] == "1" ||
+                app.environment["ALLOY_FRAMEGEN"] == "1" ||
+                ProcessInfo.processInfo.environment["BLACKWINE_ENABLE_FRAMEGEN"] == "1"
+            let wantsFrameGen = !frameGenDebugDisabled && frameGenOptIn
             if wantsFrameGen {
                 if runtime.hasAlloyFrameGen {
                     let fgPath = runtime.alloyFrameGenDylib.path
@@ -570,6 +588,11 @@ public struct WineBackend: Sendable {
         env["BLACKWINE_CHILD_CATEGORY"] = "public.app-category.games"
         if let icns = Self.resolveAppIconICNS(for: app) {
             env["BLACKWINE_APP_ICON"] = icns.path
+        }
+        if let hostPID {
+            env["BLACKWINE_NO_DOCK"] = "1"
+            env["BLACKWINE_HOST_DOCK"] = "1"
+            env["BLACKWINE_HOST_PID"] = String(hostPID)
         }
         if let metricsOutputURL {
             env["BLACKWINE_METRICS_OUT"] = metricsOutputURL.path
@@ -620,6 +643,24 @@ public struct WineBackend: Sendable {
             return wd
         }
         return app.executableURL.deletingLastPathComponent()
+    }
+
+    public func cleanupOrphanedPrefixProcessesIfIdle(prefix: WinePrefix, runtime: WineRuntime) {
+        let prefixPath = prefix.path.path
+        guard !PrefixProcessInspector.hasInteractiveProcess(inPrefix: prefixPath),
+              !PrefixProcessInspector.processes(inPrefix: prefixPath).isEmpty else {
+            return
+        }
+        let killSession = LaunchSession(command: stopPrefixCommand(prefix: prefix, runtime: runtime))
+        try? killSession.start()
+        killSession.waitUntilExit(timeout: 2.0)
+        if !PrefixProcessInspector.processes(inPrefix: prefixPath).isEmpty {
+            let forceKill = LaunchSession(command: forceStopPrefixCommand(prefix: prefix, runtime: runtime))
+            try? forceKill.start()
+            forceKill.waitUntilExit(timeout: 1.5)
+            PrefixProcessInspector.terminateRemainingProcesses(inPrefix: prefixPath, grace: 1.0)
+        }
+        PrefixManager.clearStaleCrashMarkers(in: prefix)
     }
 
     public static func resolveAppIconICNS(for app: WindowsApp) -> URL? {
