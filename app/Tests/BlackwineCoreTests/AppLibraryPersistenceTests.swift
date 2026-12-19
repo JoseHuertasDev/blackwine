@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import BlackwineCore
+@testable import BlackwineCore
 import Foundation
 import Testing
 
@@ -93,6 +93,60 @@ struct AppLibraryPersistenceTests {
             expectContents([edited, duplicate], library: reloaded, url: url)
             try reloaded.remove(id: first.id)
             expectContents([], library: reloaded, url: url)
+        }
+    }
+
+    @Test func visibleEntriesUseIdentityAndKeepDistinctStoreGames() throws {
+        try withLibrary { _, _, first in
+            var second = first
+            second.id = UUID()
+            var stale = first
+            stale.name = "Stale name"
+            #expect(AppLibrary.visible(saved: [first], discovered: [stale, second, second]) == [first, second])
+        }
+    }
+
+    @Test func protectingSharedPortableAndOutsideEnvironments() throws {
+        try withLibrary { _, _, game in
+            let root = game.folder
+            let prefix = WinePrefix(id: try #require(game.prefixID), name: "Test", path: root.appendingPathComponent("Prefixes/Test"))
+            try FileManager.default.createDirectory(at: prefix.path, withIntermediateDirectories: true)
+            func permitted(_ p: WinePrefix, others: [WindowsApp] = []) -> Bool {
+                AppLibrary.canTrashEnvironment(of: game, prefix: p, root: root, entries: [game] + others)
+            }
+            #expect(permitted(prefix))
+            var sibling = game
+            sibling.id = UUID()
+            #expect(!permitted(prefix, others: [sibling]))
+            sibling.prefixID = UUID()
+            sibling.folder = prefix.driveC
+            #expect(!permitted(prefix, others: [sibling]))
+            #expect(!permitted(WinePrefix(id: prefix.id, name: "Portable", path: prefix.path)))
+            #expect(!permitted(WinePrefix(id: prefix.id, name: "External", path: root)))
+            let symlink = root.appendingPathComponent("Prefixes/Alias")
+            try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: prefix.path)
+            #expect(!permitted(WinePrefix(id: prefix.id, name: "Alias", path: symlink)))
+        }
+    }
+
+    @Test func shortcutNamesNeverClaimAnExistingBundleFromAnotherGame() throws {
+        try withLibrary { _, _, first in
+            let folder = first.folder
+            let url = try MacAppShortcutGenerator.destination(for: first, directory: folder)
+            let contents = url.appendingPathComponent("Contents")
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            let data = try PropertyListSerialization.data(fromPropertyList: ["BlackwineAppID": first.id.uuidString],
+                                                          format: .xml, options: 0)
+            try data.write(to: contents.appendingPathComponent("Info.plist"))
+            var second = first
+            second.id = UUID()
+            let alternate = try MacAppShortcutGenerator.destination(for: second, directory: folder)
+            #expect(url != alternate)
+            #expect(try MacAppShortcutGenerator.destination(for: first, directory: folder) == url)
+            try FileManager.default.createDirectory(at: alternate, withIntermediateDirectories: false)
+            #expect(throws: BlackwineError.self) {
+                try MacAppShortcutGenerator.destination(for: second, directory: folder)
+            }
         }
     }
 }

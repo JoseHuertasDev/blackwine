@@ -64,7 +64,7 @@ final class StoreLibraryScannerTests: XCTestCase {
         XCTAssertEqual(games.count, 1)
         XCTAssertEqual(games[0].store, .steam)
         XCTAssertEqual(games[0].name, "Hades")
-        XCTAssertEqual(games[0].launchArguments, ["-applaunch", "1145360"])
+        XCTAssertEqual(games[0].launchArguments, ["-silent", "-applaunch", "1145360"])
         XCTAssertEqual(games[0].artworkURL?.lastPathComponent, "1145360_library_600x900.jpg")
         XCTAssertEqual(games[0].stableUUID, games[0].asWindowsApp().id)
         XCTAssertEqual(games[0].asWindowsApp().detectedStore, .steam)

@@ -15,33 +15,35 @@ struct LibraryView: View {
     ]
 
     private var shouldShowAttentionBanner: Bool {
-        if model.systemReport.isBlocked {
-            return true
+        model.hasCompletedInitialRuntimeCheck && !model.isSystemReady && !model.isDownloadingRuntime
+    }
+
+    private func statusLabel(for app: WindowsApp) -> String {
+        if model.preparingApps.contains(app.id) { return model.t(en: "Preparing…", es: "Preparando…") }
+        if model.sendingSteamShortcut(for: app) { return model.t(en: "Opening…", es: "Abriendo…") }
+        return switch model.steamOpenings[app.id] {
+        case .preparing, .waiting: model.t(en: "Opening…", es: "Abriendo…")
+        case .delayed: model.t(en: "Waiting…", es: "Esperando…")
+        case .unconfirmed: model.t(en: "No window", es: "Sin ventana")
+        case nil: model.t(en: "Running", es: "En ejecución")
         }
-        if model.hasCompletedInitialRuntimeCheck && model.runtime == nil && !model.isDownloadingRuntime {
-            return true
-        }
-        #if DEBUG
-        if let probe = model.entitlementProbe, !probe.isOK {
-            return true
-        }
-        #endif
-        return false
     }
 
     var body: some View {
         HSplitView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    HStack(alignment: .center, spacing: 16) {
+                    HStack(alignment: .center, spacing: 8) {
                         Text(model.section.pageTitle(language: model.resolvedLanguage))
                             .font(BWTypography.display)
                             .tracking(BWTypography.displayTracking)
+                            .lineLimit(1).minimumScaleFactor(0.8)
                             .foregroundStyle(.white)
-                        Spacer()
-                        if model.allVisibleApps.count > 1 {
-                            librarySearchField
-                        }
+                        Spacer(minLength: 0)
+                        if !model.allVisibleApps.isEmpty || model.section != .allApps { LibraryActions() }
+                    }
+                    if !model.allVisibleApps.isEmpty || !model.searchQuery.isEmpty {
+                        librarySearchField
                     }
 
                     if shouldShowAttentionBanner {
@@ -50,42 +52,53 @@ struct LibraryView: View {
 
                     if model.filteredApps.isEmpty {
                         if model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            emptyState
+                            emptyState.disabled(model.isInstalling)
                         } else {
                             noSearchResults
                         }
                     } else {
-                        LazyVGrid(columns: columns, spacing: 24) {
-                            ForEach(model.filteredApps) { app in
-                                AppTile(
-                                    app: app,
-                                    runningLabel: model.t(en: "Running", es: "En ejecución"),
-                                    openHelpText: model.t(en: "Open \(app.name)", es: "Abrir \(app.name)"),
-                                    isSelected: model.selectedAppID == app.id,
-                                    isRunning: model.launchStates[app.id]?.isRunning == true,
-                                    onSelect: {
-                                        withAnimation(BWMotion.ui(reduceMotion: reduceMotion)) {
-                                            model.selectedAppID = app.id
-                                        }
-                                    },
-                                    onOpen: { model.launch(app) }
-                                )
-                            }
+                        let recent = model.filteredApps.count > 3 ? model.recentApps : []
+                        let others = model.filteredApps.filter { app in !recent.contains(where: { $0.id == app.id }) }
+                        if !recent.isEmpty {
+                            grid(recent, title: model.t(en: "Recently opened", es: "Recientes"))
+                        }
+                        if !others.isEmpty {
+                            grid(others.sorted { ($0.lastOpened ?? $0.dateAdded) > ($1.lastOpened ?? $1.dateAdded) },
+                                 title: recent.isEmpty ? nil : model.t(en: "More in Library", es: "Más en Biblioteca"))
                         }
                     }
                 }
-                .padding(28)
+                .padding(20)
             }
             .scrollContentBackground(.hidden)
-            .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 410, maxWidth: .infinity, maxHeight: .infinity)
 
             if let selected = model.selectedApp {
-                AppDetailView(app: selected)
-                    .frame(minWidth: 296, idealWidth: 320, maxWidth: 370)
+                AppDetailView(app: selected).id(selected.id)
+                    .frame(minWidth: 280, idealWidth: 310, maxWidth: 370)
                     .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
             }
         }
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: model.selectedAppID)
+    }
+
+    private func grid(_ items: [WindowsApp], title: String?) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let title { Text(title).font(.headline).foregroundStyle(.secondary) }
+            LazyVGrid(columns: columns, spacing: 24) {
+                ForEach(items) { app in
+                    let preparing = model.preparingApps.contains(app.id) || model.sendingSteamShortcut(for: app)
+                    AppTile(app: app, opening: preparing ? .preparing : model.steamOpenings[app.id],
+                            runningLabel: statusLabel(for: app),
+                            openHelpText: app.isSteamClient ? model.t(en: "View games", es: "Ver juegos")
+                                : app.kind == .game ? model.t(en: "Play", es: "Jugar") : model.t(en: "Open", es: "Abrir"),
+                            isSelected: model.selectedAppID == app.id,
+                            isRunning: model.launchStates[app.id]?.isRunning == true,
+                            onSelect: { model.selectedAppID = app.id },
+                            onOpen: { model.openFromLibrary(app) })
+                }
+            }
+        }
     }
 
     private var attentionBanner: some View {
@@ -97,7 +110,7 @@ struct LibraryView: View {
             subtitle = blockedItem.detail
         } else if model.runtime == nil {
             title = model.t(en: "Engine not installed", es: "Falta el motor")
-            subtitle = model.t(en: "Open Settings to install it.", es: "Abrí Ajustes para instalarlo.")
+            subtitle = model.t(en: "Check the engine in Settings.", es: "Revisá el motor en Ajustes.")
         } else {
             title = model.t(en: "Needs setup", es: "Falta configurar")
             subtitle = model.t(en: "Check engine status in Settings.", es: "Revisá el motor en Ajustes.")
@@ -130,7 +143,9 @@ struct LibraryView: View {
             VStack(spacing: 12) {
                 BWBrandMark(size: 44)
                     .shadow(color: BWTheme.wine.opacity(0.35), radius: 14, y: 4)
-                Text(model.t(en: "No games or apps yet", es: "Todavía no agregaste nada"))
+                Text(model.section == .productivity ? model.t(en: "Add your first app", es: "Agregá tu primera aplicación")
+                     : model.section == .games ? model.t(en: "Add your first game", es: "Agregá tu primer juego")
+                     : model.t(en: "What would you like to open?", es: "¿Qué querés abrir en tu Mac?"))
                     .font(BWTypography.title)
                     .tracking(BWTypography.titleTracking)
                     .foregroundStyle(.white)
@@ -172,6 +187,19 @@ struct LibraryView: View {
                 )
             }
             .fixedSize(horizontal: false, vertical: true)
+            if model.section == .allApps && model.steamClients.isEmpty {
+                Button {
+                    if let url = URL(string: "https://store.steampowered.com/about/") { NSWorkspace.shared.open(url) }
+                } label: {
+                    Label(model.t(en: "Get Steam for Windows in your browser", es: "Buscar Steam para Windows en el navegador"),
+                          systemImage: "arrow.up.right")
+                }.buttonStyle(.link)
+            }
+            if let steam = model.steamClients.first, model.section == .games {
+                Button { model.section = .steam(steam.id) } label: {
+                    Label(model.t(en: "View Steam games", es: "Ver juegos de Steam"), systemImage: "gamecontroller")
+                }.buttonStyle(BWPressButtonStyle(variant: .secondary))
+            }
         }
         .padding(.top, 8)
     }
@@ -226,6 +254,7 @@ struct LibraryView: View {
                 .font(BWTypography.body)
                 .foregroundStyle(.white)
                 .focused($isSearchFocused)
+                .onChange(of: model.focusSearch) { isSearchFocused = true }
             if !model.searchQuery.isEmpty {
                 Button {
                     model.searchQuery = ""
@@ -263,7 +292,7 @@ struct LibraryView: View {
                 ))
                 .font(BWTypography.headline)
                 .foregroundStyle(.white)
-                Button(model.t(en: "Show All", es: "Mostrar todas")) {
+                Button(model.t(en: "Clear search", es: "Limpiar búsqueda")) {
                     model.searchQuery = ""
                 }
                 .buttonStyle(BWPressButtonStyle(variant: .secondary))
@@ -276,7 +305,9 @@ struct LibraryView: View {
 
 /// Icon-first macOS game & app tile: big 92pt icon on an atmospheric squircle with title underneath and hover launch.
 private struct AppTile: View {
+    @EnvironmentObject private var model: AppModel
     let app: WindowsApp
+    let opening: SteamOpening?
     let runningLabel: String
     let openHelpText: String
     let isSelected: Bool
@@ -295,6 +326,23 @@ private struct AppTile: View {
     }
 
     var body: some View {
+        VStack(spacing: 6) {
+            selectableTile
+            Button {
+                onSelect()
+                onOpen()
+            } label: {
+                Label(isRunning && opening == nil && !app.isSteamClient ? model.t(en: "Show", es: "Mostrar") : openHelpText,
+                      systemImage: isRunning ? "macwindow" : app.isSteamClient ? "square.grid.2x2" : "play.fill")
+                    .lineLimit(1)
+            }
+            .buttonStyle(BWPressButtonStyle(variant: .secondary, fillsWidth: true, minHeight: 30))
+            .disabled((opening != nil && opening != .unconfirmed) || (!app.isSteamClient && !model.isSystemReady && !isRunning))
+            .accessibilityHint(app.name)
+        }
+    }
+
+    private var selectableTile: some View {
         VStack(spacing: 10) {
             ZStack {
                 BWTheme.obsidianElevated
@@ -322,7 +370,7 @@ private struct AppTile: View {
                     endPoint: .center
                 )
 
-                AppIconThumbnail(pngPath: app.iconPNGPath, size: 92)
+                AppIconThumbnail(pngPath: app.iconPNGPath, size: 92, name: app.name)
                     .shadow(color: .black.opacity(0.55), radius: 16, y: 7)
                     .scaleEffect(reduceMotion ? 1.0 : (isHovered ? 1.05 : 1.0))
             }
@@ -345,27 +393,13 @@ private struct AppTile: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if isRunning {
+                if let opening {
+                    BWStatusPill(text: runningLabel, tint: BWTheme.warnAmber,
+                                 icon: opening == .unconfirmed ? "exclamationmark.triangle" : "clock")
+                        .padding(10)
+                } else if isRunning {
                     BWStatusPill(text: runningLabel, tint: BWTheme.liveGreen, icon: "circle.fill", isPulsing: true)
                         .padding(10)
-                }
-            }
-            .overlay(alignment: .bottomTrailing) {
-                if !isRunning {
-                    Button {
-                        onSelect()
-                        onOpen()
-                    } label: {
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                    .buttonStyle(BWIconCircleButtonStyle())
-                    .padding(10)
-                    .opacity(isHovered ? 1.0 : 0.0)
-                    .scaleEffect(reduceMotion ? 1.0 : (isHovered ? 1.0 : 0.85))
-                    .allowsHitTesting(isHovered)
-                    .help(openHelpText)
                 }
             }
             .shadow(
@@ -378,7 +412,9 @@ private struct AppTile: View {
             Text(app.name)
                 .font(BWTypography.headline)
                 .foregroundStyle(isSelected ? .white : Color.white.opacity(0.88))
-                .lineLimit(1)
+                .lineLimit(2, reservesSpace: true)
+                .multilineTextAlignment(.center)
+                .help(app.name)
                 .truncationMode(.tail)
                 .padding(.horizontal, 4)
         }
@@ -388,9 +424,22 @@ private struct AppTile: View {
         .onHover { hovering in
             isHovered = hovering
         }
+        .focusable()
+        .onKeyPress(.return) {
+            onSelect()
+            if opening == nil || opening == .unconfirmed { onOpen() }
+            return .handled
+        }
+        .onKeyPress(.space) { onSelect(); return .handled }
+        .accessibilityElement(children: .combine)
+        .accessibilityAction { onSelect() }
+        .accessibilityAction(named: Text(openHelpText)) {
+            onSelect()
+            if opening == nil || opening == .unconfirmed { onOpen() }
+        }
         .onTapGesture(count: 2) {
             onSelect()
-            onOpen()
+            if opening == nil || opening == .unconfirmed { onOpen() }
         }
         .onTapGesture(count: 1) {
             onSelect()
@@ -408,6 +457,13 @@ private struct AppTile: View {
 struct AppIconThumbnail: View {
     let pngPath: URL?
     let size: CGFloat
+    let name: String
+
+    private var initials: String {
+        let parts = name.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+        let letters = parts.count > 1 ? String(parts.prefix(2).compactMap(\.first)) : String(name.prefix(2))
+        return letters.uppercased()
+    }
 
     var body: some View {
         Group {
@@ -419,14 +475,52 @@ struct AppIconThumbnail: View {
             } else {
                 ZStack {
                     RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
-                        .fill(BWTheme.crimson.opacity(0.18))
-                    Image(systemName: "app.dashed")
-                        .font(.system(size: size * 0.46, weight: .medium))
-                        .foregroundStyle(BWTheme.emberBright)
+                        .fill(LinearGradient(colors: [BWTheme.crimson, BWTheme.wine, BWTheme.obsidianCard],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                    Text(initials)
+                        .font(.system(size: size * 0.4, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(1).minimumScaleFactor(0.65)
+                        .padding(3).accessibilityHidden(true)
                 }
             }
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+    }
+}
+
+struct LibraryActions: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if model.section != .productivity {
+                Button {
+                    if let url = URL(string: "https://store.steampowered.com/") {
+                        NSWorkspace.shared.open(url)
+                    }
+                } label: {
+                    Label(model.t(en: "Store", es: "Tienda"), systemImage: "arrow.up.right")
+                }
+                .buttonStyle(BWPressButtonStyle(variant: .secondary))
+                .help(model.t(en: "Open the Steam Store in your browser", es: "Abrir la tienda de Steam en tu navegador"))
+            }
+            Menu {
+                Button(model.t(en: "From disk (folder or .exe)…", es: "Desde el disco (carpeta o .exe)…")) {
+                    model.openExistingGamePicker()
+                }
+                Button(model.t(en: "Run installer (.exe or .msi)…", es: "Ejecutar instalador (.exe o .msi)…")) {
+                    model.openInstallerPicker()
+                }
+            } label: {
+                Label(model.section == .games || model.section == .productivity || model.section == .allApps
+                      ? model.t(en: "Add", es: "Agregar")
+                      : model.t(en: "Add game", es: "Agregar juego"), systemImage: "plus")
+            }
+            .menuStyle(.button)
+            .buttonStyle(BWPressButtonStyle(variant: .primary))
+            .disabled(model.isInstalling || model.linkingSteam)
+        }.fixedSize()
     }
 }

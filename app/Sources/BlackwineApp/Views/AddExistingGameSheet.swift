@@ -22,7 +22,24 @@ struct AddExistingGameSheet: View {
     @State private var appKind: AppKind = .game
     @State private var createShortcut: Bool = true
     @State private var previewIcon: NSImage?
+    @State private var matches: [SteamShortcut] = []
+    private enum Route: Hashable {
+        case choose, direct, steam(SteamShortcut), create(UUID)
+
+        var shortcut: SteamShortcut? {
+            if case .steam(let link) = self { return link }
+            return nil
+        }
+    }
+    @State private var route: Route = .choose
+    @State private var registering = false
+    @State private var checkedURL: URL?
+    private var candidateURL: URL? {
+        selectedRelativePath.isEmpty ? nil : selectedFolder?.appendingPathComponent(selectedRelativePath)
+    }
+
     @State private var isScanning: Bool = false
+    @State private var scanID = UUID()
     @State private var showAlternateExecutables: Bool = false
     @State private var scanError: String?
     @State private var isFolderDropTargeted = false
@@ -62,12 +79,10 @@ struct AddExistingGameSheet: View {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 20))
                             .foregroundStyle(BWTheme.liveGreen)
-                        Text(model.t(
-                            en: "\(installed.name) is ready.",
-                            es: "\(installed.name) quedó lista."
-                        ))
-                        .font(BWTypography.headline)
+                        Text(model.installationReceipt(installed, wantedShortcut: createShortcut))
+                            .font(BWTypography.headline)
                     }
+                    SteamLaunchChoice(app: installed)
                     HStack {
                         Spacer()
                         Button(model.t(en: "Close", es: "Cerrar")) {
@@ -76,28 +91,20 @@ struct AddExistingGameSheet: View {
                         }
                         .buttonStyle(BWPressButtonStyle(variant: .secondary))
                         .keyboardShortcut(.cancelAction)
-                        Button(installed.kind == .game
+                        Button(installed.isSteamClient ? model.t(en: "View games", es: "Ver juegos") : installed.kind == .game
                             ? model.t(en: "Play Now", es: "Jugar ahora")
                             : model.t(en: "Open Now", es: "Abrir ahora")
                         ) {
                             model.lastInstalledApp = nil
                             dismiss()
-                            model.launch(installed)
+                            model.openFromLibrary(installed)
                         }
                         .buttonStyle(BWPressButtonStyle(variant: .primary))
                         .keyboardShortcut(.defaultAction)
                     }
                 }
             } else if model.isInstalling {
-                VStack(alignment: .leading, spacing: 12) {
-                    ProgressView()
-                        .controlSize(.regular)
-                    Text(model.installProgressText ?? model.t(en: "Preparing…", es: "Preparando…"))
-                        .font(BWTypography.body)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 8)
+                InstallationActivity(compact: false)
             } else if isScanning {
                 VStack(alignment: .leading, spacing: 12) {
                     ProgressView()
@@ -207,6 +214,7 @@ struct AddExistingGameSheet: View {
                             .labelsHidden()
                         }
 
+                        #if !STEAM_LAB
                         Toggle(
                             model.t(en: "Add to Applications", es: "Agregar a Aplicaciones"),
                             isOn: $createShortcut
@@ -214,6 +222,7 @@ struct AddExistingGameSheet: View {
                         .font(BWTypography.body)
                         .tint(BWTheme.ember)
 
+                        #endif
                         if candidateRelativePaths.count > 1 {
                             DisclosureGroup(
                                 model.t(en: "Choose another executable…", es: "Elegir otro ejecutable…"),
@@ -267,6 +276,39 @@ struct AddExistingGameSheet: View {
                     }
                 }
 
+                if !model.steamClients.isEmpty, candidateURL != nil, checkedURL == candidateURL {
+                    if model.steamClients.count == 1, let client = model.steamClients.first, matches.count <= 1 {
+                        Picker(model.t(en: "Launch with", es: "Abrir con"), selection: $route) {
+                            Text("BlackWine").tag(Route.direct)
+                            Text("Steam").tag(matches.first.map(Route.steam) ?? Route.create(client.id))
+                        }
+                        .pickerStyle(.segmented).fixedSize()
+                    } else {
+                        Picker(model.t(en: "Launch with", es: "Abrir con"), selection: $route) {
+                            if matches.count > 1 {
+                                Text(model.t(en: "Choose…", es: "Elegí…")).tag(Route.choose)
+                            }
+                            Text("BlackWine").tag(Route.direct)
+                            ForEach(matches, id: \.self) { link in
+                                let suffix = matches.count > 1 ? " · \(link.id)" : ""
+                                Text("Steam · \(link.name)\(suffix)").tag(Route.steam(link))
+                            }
+                            ForEach(Array(model.steamClients.enumerated()), id: \.element.id) { index, client in
+                                if !matches.contains(where: { $0.clientID == client.id }) {
+                                    let label = model.steamClients.count == 1 ? "Steam" : "\(client.name) · \(index + 1)"
+                                    Text(model.t(en: "\(label) · Create shortcut", es: "\(label) · Crear acceso"))
+                                        .tag(Route.create(client.id))
+                                }
+                            }
+                        }
+                    }
+                    if case .create = route {
+                        Text(model.t(en: "Quit Steam first. This adds the EXE to Steam’s local shortcuts without opening the client.",
+                                     es: "Salí de Steam antes de continuar. Se agregará el EXE a los accesos locales de Steam sin abrir el cliente."))
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
                 HStack {
                     Button(model.t(en: "Cancel", es: "Cancelar")) {
                         model.lastInstalledApp = nil
@@ -278,51 +320,26 @@ struct AddExistingGameSheet: View {
                     Spacer()
 
                     if let folder = selectedFolder, !selectedRelativePath.isEmpty {
-                        if appKind == .game {
-                            Button(model.t(en: "Add", es: "Agregar")) {
-                                model.addExistingGame(
-                                    folder: folder,
-                                    executableRelativePath: selectedRelativePath,
-                                    name: resolvedFinalName(folder: folder),
-                                    kind: appKind,
-                                    createMacShortcut: createShortcut,
-                                    launchWhenReady: false
-                                )
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
-
-                            Button(model.t(en: "Add & Play", es: "Agregar y jugar")) {
-                                model.addExistingGame(
-                                    folder: folder,
-                                    executableRelativePath: selectedRelativePath,
-                                    name: resolvedFinalName(folder: folder),
-                                    kind: appKind,
-                                    createMacShortcut: createShortcut,
-                                    launchWhenReady: true
-                                )
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .primary))
-                            .keyboardShortcut(.defaultAction)
-                        } else {
-                            Button(model.t(en: "Add", es: "Agregar")) {
-                                model.addExistingGame(
-                                    folder: folder,
-                                    executableRelativePath: selectedRelativePath,
-                                    name: resolvedFinalName(folder: folder),
-                                    kind: appKind,
-                                    createMacShortcut: createShortcut,
-                                    launchWhenReady: false
-                                )
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .primary))
-                            .keyboardShortcut(.defaultAction)
+                        Button(addTitle) {
+                            add(folder: folder)
                         }
+                        .buttonStyle(BWPressButtonStyle(variant: .primary))
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(checkedURL != candidateURL || route == .choose)
                     }
                 }
             }
         }
         .padding(24)
         .frame(width: 480)
+        .onChange(of: route) { _, next in
+            if next != .direct && next != .choose { appKind = .game }
+        }
+        .disabled(registering)
+        .interactiveDismissDisabled(registering)
+        .alert(item: $model.alert) { alert in
+            Alert(title: Text(alert.title), message: Text(alert.message))
+        }
         .background {
             BWAmbientBackdrop()
         }
@@ -333,11 +350,81 @@ struct AddExistingGameSheet: View {
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: showAlternateExecutables)
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: isNameEmpty)
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: scanError)
+        .task(id: candidateURL) {
+            checkedURL = nil
+            matches = []
+            route = .choose
+            guard let url = candidateURL else { return }
+            let clients = model.steamClients
+            let prefixes = model.prefixManager
+            let found = await Task.detached(priority: .userInitiated) {
+                clients.flatMap { client -> [SteamShortcut] in
+                    guard let id = client.prefixID, let prefix = prefixes.prefix(id: id),
+                          let source = SteamLibrary(client: client, prefix: prefix, storageRoot: prefixes.storageRoot)
+                    else { return [] }
+                    return source.shortcuts(matching: url).entries
+                }
+            }.value
+            guard !Task.isCancelled, candidateURL == url else { return }
+            matches = found
+            if found.isEmpty { route = .direct }
+            if found.count == 1, let link = found.first { route = .steam(link) }
+            checkedURL = url
+        }
         .task {
-            model.lastInstalledApp = nil
+            if !model.isInstalling { model.lastInstalledApp = nil }
+            #if STEAM_LAB
+            createShortcut = false
+            #else
             createShortcut = model.settings.createMacShortcutsByDefault
+            #endif
             if let initialURL {
                 loadURL(initialURL)
+            }
+        }
+    }
+
+    private var addTitle: String {
+        if registering { return model.t(en: "Linking…", es: "Vinculando…") }
+        if case .create = route { return model.t(en: "Add & link to Steam", es: "Agregar y vincular a Steam") }
+        return model.t(en: "Add to Library", es: "Agregar a Biblioteca")
+    }
+
+    private func add(folder: URL) {
+        guard !registering, let file = candidateURL, file == checkedURL else { return }
+        if model.revealExisting(file) { return }
+        let name = resolvedFinalName(folder: folder)
+        func finish(_ shortcut: SteamShortcut?) {
+            model.addExistingGame(folder: folder, executableRelativePath: selectedRelativePath, name: name,
+                                  kind: appKind, createMacShortcut: createShortcut,
+                                  steamShortcut: shortcut)
+        }
+        guard case .create(let id) = route else {
+            if route != .choose { finish(route.shortcut) }
+            return
+        }
+        guard model.runtime != nil, let client = model.steamClients.first(where: { $0.id == id }),
+              let prefixID = client.prefixID, let prefix = model.prefixManager.prefix(id: prefixID),
+              let source = SteamLibrary(client: client, prefix: prefix, storageRoot: model.prefixManager.storageRoot)
+        else {
+            model.alert = UserAlert(title: "Steam", message: SteamShortcut.Issue.unavailable.localizedDescription)
+            return
+        }
+        registering = true
+        model.linkingSteam = true
+        Task {
+            defer { registering = false; model.linkingSteam = false }
+            do {
+                let link = try await Task.detached(priority: .userInitiated) {
+                    try source.registerShortcut(name: name, executable: file)
+                }.value
+                guard candidateURL == file else { return }
+                matches.append(link)
+                route = .steam(link)
+                finish(link)
+            } catch {
+                model.alert = UserAlert(title: model.t(en: "Could not link Steam", es: "No se pudo vincular Steam"),
+                                        message: error.localizedDescription)
             }
         }
     }
@@ -406,16 +493,9 @@ struct AddExistingGameSheet: View {
             return
         }
 
-        let folder: URL
-        let preselectedFileName: String?
-        if isDir.boolValue {
-            folder = url
-            preselectedFileName = nil
-        } else {
-            folder = url.deletingLastPathComponent()
-            preselectedFileName = url.lastPathComponent
-        }
-
+        let folder = isDir.boolValue ? url : url.deletingLastPathComponent()
+        let request = UUID()
+        scanID = request
         selectedFolder = folder
         isScanning = true
         scanError = nil
@@ -424,36 +504,19 @@ struct AddExistingGameSheet: View {
         previewIcon = nil
 
         Task.detached(priority: .userInitiated) {
-            let found = AppInstaller.scanFolder(folder)
+            let paths = AppInstaller.existingGamePaths(at: url)
             await MainActor.run {
+                guard self.scanID == request else { return }
                 self.isScanning = false
-                let paths = found.map(\.relativePath)
                 self.candidateRelativePaths = paths
-
-                if let preselectedFileName {
-                    if let match = paths.first(where: {
-                        $0.caseInsensitiveCompare(preselectedFileName) == .orderedSame
-                            || URL(fileURLWithPath: $0).lastPathComponent.caseInsensitiveCompare(preselectedFileName) == .orderedSame
-                    }) {
-                        self.selectCandidate(relativePath: match)
-                        return
-                    }
-                    let directExe = folder.appendingPathComponent(preselectedFileName)
-                    if let pe = try? PEInspector.inspect(directExe), !pe.isDLL, pe.machine.isSupportedByBlackwine {
-                        self.candidateRelativePaths = [preselectedFileName] + paths
-                        self.selectCandidate(relativePath: preselectedFileName)
-                        return
-                    }
-                }
-
-                guard let best = found.first(where: { $0.score >= 0 }) ?? found.first else {
+                guard let best = paths.first else {
                     self.scanError = self.model.t(
                         en: "No compatible Windows executable was found in this folder.",
                         es: "No se encontró ningún ejecutable de Windows compatible en esta carpeta."
                     )
                     return
                 }
-                self.selectCandidate(relativePath: best.relativePath)
+                self.selectCandidate(relativePath: best)
             }
         }
     }

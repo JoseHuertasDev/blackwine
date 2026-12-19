@@ -217,6 +217,12 @@ struct BlackwineCLI {
 
         guard let app = library.app(id: appID) else { fail("No application found with ID \(appID.uuidString).") }
         guard let runtime = backend.discoverRuntime(probeVersion: false) else { fail("BlackWine ARM64 runtime not found.") }
+        if let shortcut = app.steamShortcut {
+            do {
+                exit(try shortcut.launchHeadless(library: library, prefixes: prefixManager, backend: backend,
+                                                 runtime: runtime, logLevel: settings.logLevel, extraFiles: extraFiles))
+            } catch { fail(error.localizedDescription) }
+        }
         guard let prefix = (app.prefixID.flatMap { prefixManager.prefix(id: $0) }) ?? (try? prefixManager.sharedPortablePrefix(runtimeID: runtime.id)) else {
             fail("Could not resolve application environment.")
         }

@@ -29,6 +29,8 @@ struct SettingsView: View {
                     .tracking(BWTypography.displayTracking)
                     .foregroundStyle(.white)
 
+                if !model.isSystemReady { readiness }
+
                 // Calm, plain-language consumer preferences
                 BWSurfaceCard {
                     VStack(alignment: .leading, spacing: 18) {
@@ -62,7 +64,7 @@ struct SettingsView: View {
                         Divider().overlay(Color.white.opacity(0.08))
 
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(model.t(en: "Default performance", es: "Rendimiento predeterminado"))
+                            Text(model.t(en: "Performance for new games and apps", es: "Rendimiento para juegos y apps nuevos"))
                                 .font(BWTypography.headline)
                             Picker(
                                 model.t(en: "Default performance", es: "Rendimiento predeterminado"),
@@ -77,6 +79,9 @@ struct SettingsView: View {
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
+                            Text(model.t(en: "Adjust existing titles in their details under Advanced options.",
+                                         es: "Para cambiar uno que ya agregaste, usá Opciones avanzadas en su ficha."))
+                                .font(.callout).foregroundStyle(.secondary)
                             Text(model.settings.defaultProfile.localizedSubtitle(language: model.resolvedLanguage))
                                 .font(BWTypography.subheadline)
                                 .foregroundStyle(.secondary)
@@ -116,6 +121,7 @@ struct SettingsView: View {
                             )
                         )
 
+                        #if !STEAM_LAB
                         Divider().overlay(Color.white.opacity(0.08))
 
                         HStack(alignment: .center, spacing: 16) {
@@ -138,90 +144,12 @@ struct SettingsView: View {
                             }
                             .buttonStyle(BWPressButtonStyle(variant: .secondary))
                         }
+                        #endif
                     }
                     .padding(20)
                 }
 
-                // System requirements & engine readiness card
-                BWSurfaceCard {
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack(spacing: 12) {
-                            Image(systemName: model.isSystemReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .font(.system(size: 18))
-                                .foregroundStyle(model.isSystemReady ? BWTheme.liveGreen : BWTheme.warnAmber)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(model.isSystemReady
-                                    ? model.t(en: "Ready", es: "Todo listo")
-                                    : model.t(en: "Needs setup", es: "Falta configurar")
-                                )
-                                .font(BWTypography.headline)
-                                Text(statusSummarySubtitle)
-                                    .font(BWTypography.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if model.runtime == nil && !model.isDownloadingRuntime && RuntimeDownloader.configuredComponentsURL() != nil {
-                                Button(model.t(en: "Install Engine", es: "Instalar motor")) {
-                                    model.downloadRuntime()
-                                }
-                                .buttonStyle(BWPressButtonStyle(variant: .primary))
-                            } else if !model.isSystemReady && !model.isDownloadingRuntime {
-                                Button(model.t(en: "Retry", es: "Reintentar")) {
-                                    model.refreshSystemChecks()
-                                    model.refreshRuntime()
-                                }
-                                .buttonStyle(BWPressButtonStyle(variant: .secondary))
-                            }
-                        }
-
-                        if model.isDownloadingRuntime {
-                            VStack(alignment: .leading, spacing: 6) {
-                                if let progress = model.runtimeDownloadProgress {
-                                    ProgressView(value: progress)
-                                        .tint(BWTheme.emberBright)
-                                } else {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                }
-                                if let status = model.runtimeDownloadStatus {
-                                    Text(status)
-                                        .font(BWTypography.caption)
-                                        .foregroundStyle(.secondary)
-                                        .monospacedDigit()
-                                }
-                            }
-                        }
-
-                        if let dlError = model.runtimeDownloadError {
-                            Text(dlError)
-                                .font(BWTypography.caption)
-                                .foregroundStyle(Color(red: 0.98, green: 0.48, blue: 0.48))
-                        }
-
-                        Divider().overlay(Color.white.opacity(0.08))
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            ForEach(model.systemReport.items) { item in
-                                HStack(alignment: .top, spacing: 8) {
-                                    Image(systemName: requirementSymbol(item.status))
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(requirementColor(item.status))
-                                        .padding(.top, 2)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(item.title)
-                                            .font(BWTypography.subheadline)
-                                            .fontWeight(.medium)
-                                        Text(item.detail)
-                                            .font(BWTypography.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                }
-                            }
-                        }
-                    }
-                    .padding(20)
-                }
+                if model.isSystemReady { readiness }
 
                 // About BlackWine, Support, Guides & Updates
                 BWSurfaceCard {
@@ -282,6 +210,7 @@ struct SettingsView: View {
                             }
                             .buttonStyle(BWPressButtonStyle(variant: .secondary))
 
+                            #if !STEAM_LAB
                             Spacer()
 
                             Button(model.isCheckingUpdates
@@ -292,6 +221,7 @@ struct SettingsView: View {
                             }
                             .buttonStyle(BWPressButtonStyle(variant: .secondary))
                             .disabled(model.isCheckingUpdates)
+                            #endif
                         }
 
                         if let updateMsg = model.appUpdateStatusMessage {
@@ -342,6 +272,7 @@ struct SettingsView: View {
                                 }
                                 .buttonStyle(BWPressButtonStyle(variant: .secondary))
 
+                                #if !STEAM_LAB
                                 Button(model.t(en: "Change runtime folder…", es: "Cambiar carpeta de runtime…")) {
                                     let panel = NSOpenPanel()
                                     panel.canChooseDirectories = true
@@ -360,6 +291,7 @@ struct SettingsView: View {
                                     }
                                     .buttonStyle(BWPressButtonStyle(variant: .subtle))
                                 }
+                                #endif
                             }
 
                             Divider().overlay(Color.white.opacity(0.08))
@@ -387,6 +319,106 @@ struct SettingsView: View {
         }
     }
 
+    private var readiness: some View {
+        // System requirements & engine readiness card
+        BWSurfaceCard {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    Image(systemName: model.isSystemReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(model.isSystemReady ? BWTheme.liveGreen : BWTheme.warnAmber)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(model.isSystemReady
+                            ? model.t(en: "Ready", es: "Todo listo")
+                            : model.t(en: "Needs setup", es: "Falta configurar")
+                        )
+                        .font(BWTypography.headline)
+                        Text(statusSummarySubtitle)
+                            .font(BWTypography.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    #if STEAM_LAB
+                    if !model.isSystemReady {
+                        Button(model.t(en: "Retry", es: "Reintentar")) { model.refreshRuntime() }
+                    }
+                    #else
+                    if model.runtime == nil && !model.isDownloadingRuntime && RuntimeDownloader.configuredComponentsURL() != nil {
+                        Button(model.t(en: "Install Engine", es: "Instalar motor")) {
+                            model.downloadRuntime()
+                        }
+                        .buttonStyle(BWPressButtonStyle(variant: .primary))
+                    } else if model.runtime == nil && !model.isDownloadingRuntime {
+                        Button(model.t(en: "Locate engine…", es: "Buscar motor…")) {
+                            let panel = NSOpenPanel()
+                            panel.canChooseFiles = false
+                            panel.canChooseDirectories = true
+                            if panel.runModal() == .OK, let folder = panel.url {
+                                model.settings.customRuntimePath = folder
+                                model.saveSettings()
+                            }
+                        }.buttonStyle(BWPressButtonStyle(variant: .secondary))
+                    } else if !model.isSystemReady && !model.isDownloadingRuntime {
+                        Button(model.t(en: "Retry", es: "Reintentar")) {
+                            model.refreshSystemChecks()
+                            model.refreshRuntime()
+                        }
+                        .buttonStyle(BWPressButtonStyle(variant: .secondary))
+                    }
+                    #endif
+                }
+
+                if model.isDownloadingRuntime {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let progress = model.runtimeDownloadProgress {
+                            ProgressView(value: progress)
+                                .tint(BWTheme.emberBright)
+                        } else {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        if let status = model.runtimeDownloadStatus {
+                            Text(status)
+                                .font(BWTypography.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+                }
+
+                if let dlError = model.runtimeDownloadError {
+                    Text(dlError)
+                        .font(BWTypography.caption)
+                        .foregroundStyle(Color(red: 0.98, green: 0.48, blue: 0.48))
+                }
+
+                Divider().overlay(Color.white.opacity(0.08))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(model.systemReport.items) { item in
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: requirementSymbol(item.status))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(requirementColor(item.status))
+                                .padding(.top, 2)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(item.title)
+                                    .font(BWTypography.subheadline)
+                                    .fontWeight(.medium)
+                                Text(item.detail)
+                                    .font(BWTypography.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                    }
+                }
+            }
+            .padding(20)
+        }
+
+    }
+
     private var statusSummarySubtitle: String {
         if model.isSystemReady {
             return model.t(
@@ -397,6 +429,11 @@ struct SettingsView: View {
         if let blocked = model.systemReport.items.first(where: { $0.status == .blocked }) {
             return blocked.detail
         }
+        #if STEAM_LAB
+        if model.runtime == nil {
+            return model.t(en: "The lab needs its bundled engine.", es: "El laboratorio necesita el motor incluido en la app.")
+        }
+        #endif
         if model.runtime == nil {
             return model.t(
                 en: "Engine not installed yet.",

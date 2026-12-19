@@ -187,6 +187,12 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
                 return
             }
 
+            if let shortcut = app.steamShortcut {
+                let code = try? shortcut.launchHeadless(library: library, prefixes: prefixManager, backend: backend,
+                                                        runtime: runtime, logLevel: settings.logLevel, extraFiles: extraFiles)
+                await MainActor.run { self.finishAndQuit(code: code ?? 1) }
+                return
+            }
             let prefix: WinePrefix?
             if let pid = app.prefixID {
                 prefix = prefixManager.prefix(id: pid)

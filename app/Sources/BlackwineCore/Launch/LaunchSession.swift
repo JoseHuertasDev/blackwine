@@ -82,6 +82,10 @@ public final class LaunchSession: @unchecked Sendable {
     public var state: LaunchState { lock.withLock { _state } }
 
     public func start() throws {
+        try start(capturingOutput: true)
+    }
+
+    func start(capturingOutput: Bool) throws {
         process.executableURL = command.executable
         process.arguments = command.arguments
         process.currentDirectoryURL = command.workingDirectory
@@ -98,13 +102,18 @@ public final class LaunchSession: @unchecked Sendable {
             logHandle = try? FileHandle(forWritingTo: logFile)
         }
 
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
+        let outPipe = capturingOutput ? Pipe() : nil
+        let errPipe = capturingOutput ? Pipe() : nil
         process.standardInput = FileHandle.nullDevice
-        attach(outPipe.fileHandleForReading, stream: .stdout)
-        attach(errPipe.fileHandleForReading, stream: .stderr)
+        if let outPipe, let errPipe {
+            process.standardOutput = outPipe
+            process.standardError = errPipe
+            attach(outPipe.fileHandleForReading, stream: .stdout)
+            attach(errPipe.fileHandleForReading, stream: .stderr)
+        } else {
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+        }
 
         rootExit.enter()
         exitGroup.enter()
@@ -135,12 +144,12 @@ public final class LaunchSession: @unchecked Sendable {
 
         do {
             try process.run()
-            try? outPipe.fileHandleForWriting.close()
-            try? errPipe.fileHandleForWriting.close()
+            try? outPipe?.fileHandleForWriting.close()
+            try? errPipe?.fileHandleForWriting.close()
         } catch {
             process.terminationHandler = nil
-            try? outPipe.fileHandleForWriting.close()
-            try? errPipe.fileHandleForWriting.close()
+            try? outPipe?.fileHandleForWriting.close()
+            try? errPipe?.fileHandleForWriting.close()
             exitGroup.leave()
             logWriters.leave()
             let failed = LaunchState.failed(error.localizedDescription)
@@ -183,13 +192,18 @@ public final class LaunchSession: @unchecked Sendable {
         rootExit.leave()
     }
 
-    /// For setup only. Leave pipe draining, logging and normal session tracking intact.
+    /// For setup and one-shot handoffs. Leave normal session tracking intact.
     func waitForRootExit() async -> LaunchState {
         await withCheckedContinuation { continuation in
             rootExit.notify(queue: .global()) { [self] in
                 continuation.resume(returning: lock.withLock { rootResult })
             }
         }
+    }
+
+    func waitForRootExitSynchronously() -> LaunchState {
+        rootExit.wait()
+        return lock.withLock { rootResult }
     }
 
     public func waitForExit() async -> LaunchState {

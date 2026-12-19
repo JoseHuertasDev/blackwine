@@ -222,7 +222,7 @@ public enum StoreLibraryScanner {
                     prefixID: prefixID,
                     installDirectory: installDir,
                     launchExecutable: steamExe,
-                    launchArguments: ["-applaunch", appID],
+                    launchArguments: ["-silent", "-applaunch", appID],
                     workingDirectory: steamRoot,
                     artworkURL: artwork
                 ))

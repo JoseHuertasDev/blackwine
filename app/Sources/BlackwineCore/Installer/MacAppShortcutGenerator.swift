@@ -15,6 +15,27 @@ public enum MacAppShortcutGenerator {
         public var iconICNSURL: URL?
     }
 
+    public static func belongsToEntry(_ url: URL, id: UUID) -> Bool {
+        guard url.pathExtension == "app",
+              (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+              let bytes = try? Data(contentsOf: url.appendingPathComponent("Contents/Info.plist")),
+              let fields = try? PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: Any],
+              let value = fields["BlackwineAppID"] as? String else { return false }
+        return UUID(uuidString: value) == id
+    }
+
+    static func destination(for app: WindowsApp, directory: URL) throws -> URL {
+        let base = sanitizeBundleName(app.name)
+        let standard = directory.appendingPathComponent("\(base).app", isDirectory: true)
+        let unique = directory.appendingPathComponent("\(base) - \(app.id.uuidString.prefix(8)).app", isDirectory: true)
+        for url in [standard, unique] where belongsToEntry(url, id: app.id) { return url }
+        for url in [standard, unique] {
+            var info = stat()
+            if lstat(url.path, &info) != 0 && errno == ENOENT { return url }
+        }
+        throw BlackwineError.shortcutFailed(L10n.t(en: "Shortcut name already in use.", es: "Ya existe otro acceso con ese nombre."))
+    }
+
     public static func generate(
         for app: WindowsApp,
         in directory: URL = AppSettings.shortcutsDirectory,
@@ -24,9 +45,8 @@ public enum MacAppShortcutGenerator {
         hostExecutablePath: String? = nil
     ) throws -> GeneratedShortcut {
         let fm = FileManager.default
-        let safeBundleName = sanitizeBundleName(app.name)
-        let slug = PrefixManager.slug(app.name)
-        let bundleURL = directory.appendingPathComponent("\(safeBundleName).app", isDirectory: true)
+        let bundleURL = try destination(for: app, directory: directory)
+        let slug = PrefixManager.slug(app.name) + "-" + app.id.uuidString.prefix(8).lowercased()
         let contents = bundleURL.appendingPathComponent("Contents", isDirectory: true)
         let macOSDir = contents.appendingPathComponent("MacOS", isDirectory: true)
         let resourcesDir = contents.appendingPathComponent("Resources", isDirectory: true)
@@ -83,11 +103,17 @@ public enum MacAppShortcutGenerator {
                 ]
             ],
         ]
+        #if STEAM_LAB
+        plist["CFBundleIdentifier"] = "\(SteamLabMode.bundleID).shortcut.\(slug)"
+        plist["BlackwineParentAppPath"] = Bundle.main.bundleURL.path
+        plist.removeValue(forKey: "CFBundleDocumentTypes")
+        #else
         if Bundle.main.bundleIdentifier == "io.blackwine.app" {
             plist["BlackwineParentAppPath"] = Bundle.main.bundleURL.path
         } else if fm.fileExists(atPath: "/Applications/BlackWine.app") {
             plist["BlackwineParentAppPath"] = "/Applications/BlackWine.app"
         }
+        #endif
         if app.kind == .game {
             plist["LSSupportsGameMode"] = true
             plist["GCSupportsGameMode"] = true
@@ -115,6 +141,9 @@ public enum MacAppShortcutGenerator {
                 throw BlackwineError.shortcutFailed("No se pudo crear el ejecutable del lanzador: \(error.localizedDescription)")
             }
         } else {
+            #if STEAM_LAB
+            throw BlackwineError.shortcutFailed("Steam Lab requires its own host.")
+            #else
             // Fallback shell stub when blackwine-host binary is unavailable (e.g. standalone core tests).
             let preferredExec = blackwineExecutablePath ?? resolveLauncherExecutable()
             let escapedExec = preferredExec.replacingOccurrences(of: "'", with: "'\\''")
@@ -146,6 +175,7 @@ public enum MacAppShortcutGenerator {
             } catch {
                 throw BlackwineError.shortcutFailed("No se pudo crear el ejecutable del lanzador: \(error.localizedDescription)")
             }
+            #endif
         }
 
         let markerURL = resourcesDir.appendingPathComponent(".bw-host-version")
@@ -153,7 +183,9 @@ public enum MacAppShortcutGenerator {
 
         // Touch bundle modification date and refresh LaunchServices so Finder/Dock see the new icon immediately.
         try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: bundleURL.path)
+        #if !STEAM_LAB
         LSRegisterURL(bundleURL as CFURL, true)
+        #endif
         return GeneratedShortcut(appBundleURL: bundleURL, iconPNGURL: savedPNG, iconICNSURL: savedICNS)
     }
 
@@ -173,14 +205,13 @@ public enum MacAppShortcutGenerator {
         } else {
             targetDirectory = cacheDirectory
         }
-        let safeBundleName = sanitizeBundleName(app.name)
-        let bundleURL = targetDirectory.appendingPathComponent("\(safeBundleName).app", isDirectory: true)
+        guard let bundleURL = try? destination(for: app, directory: targetDirectory) else { return nil }
         let icnsURL = bundleURL.appendingPathComponent("Contents/Resources/AppIcon.icns")
         let pngURL = iconCacheDirectory.appendingPathComponent("\(app.id.uuidString).png")
         let markerURL = bundleURL.appendingPathComponent("Contents/Resources/.bw-host-version")
         let resolvedHost = hostExecutablePath ?? resolveHostExecutable()
 
-        if let marker = try? String(contentsOf: markerURL, encoding: .utf8),
+        if belongsToEntry(bundleURL, id: app.id), let marker = try? String(contentsOf: markerURL, encoding: .utf8),
            marker == currentBundleFormatVersion,
            let execURL = hostLaunchExecutable(for: bundleURL),
            fm.isExecutableFile(atPath: execURL.path) {
@@ -272,6 +303,9 @@ public enum MacAppShortcutGenerator {
            fm.isExecutableFile(atPath: sibling.path) {
             return sibling.path
         }
+        #if STEAM_LAB
+        return nil
+        #else
         let home = fm.homeDirectoryForCurrentUser.path
         let candidates = [
             "/Applications/BlackWine.app/Contents/MacOS/blackwine-host",
@@ -280,6 +314,7 @@ public enum MacAppShortcutGenerator {
             "\(home)/Applications/blackwine.app/Contents/MacOS/blackwine-host",
         ]
         return candidates.first { fm.isExecutableFile(atPath: $0) }
+        #endif
     }
 
     private static func resolveLauncherExecutable() -> String {

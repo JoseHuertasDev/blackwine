@@ -171,6 +171,17 @@ struct InstallationFlowTests {
         #expect(!FileManager.default.fileExists(atPath: f.libraryURL.path))
     }
 
+    @Test func explicitExecutableNeverSubstitutesSibling() throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        try f.writeGUI("Folder/Game.exe")
+        try f.write(Data([0]), "Game.exe")
+        let path = f.prefix.driveC.appendingPathComponent("Game.exe")
+        #expect(AppInstaller.existingGamePaths(at: path).isEmpty)
+        try f.writeGUI("Game.exe")
+        #expect(AppInstaller.existingGamePaths(at: path) == ["Game.exe"])
+    }
+
     @Test func preexistingTargetsAndInvalidNewFileCannotProduceSuccess() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }

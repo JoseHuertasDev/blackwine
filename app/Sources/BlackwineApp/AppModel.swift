@@ -11,6 +11,7 @@ enum SidebarSection: Hashable, Identifiable {
     case productivity
     case games
     case settings
+    case steam(UUID)
 
     var id: Self { self }
 
@@ -24,6 +25,7 @@ enum SidebarSection: Hashable, Identifiable {
         case .productivity: return L10n.t(en: "Apps", es: "Apps", language: language)
         case .games: return L10n.t(en: "Games", es: "Juegos", language: language)
         case .settings: return L10n.t(en: "Settings", es: "Ajustes", language: language)
+        case .steam: return "Steam"
         }
     }
 
@@ -37,6 +39,7 @@ enum SidebarSection: Hashable, Identifiable {
         case .productivity: return L10n.t(en: "Apps", es: "Apps", language: language)
         case .games: return L10n.t(en: "Games", es: "Juegos", language: language)
         case .settings: return L10n.t(en: "Settings", es: "Ajustes", language: language)
+        case .steam: return "Steam"
         }
     }
 
@@ -46,6 +49,7 @@ enum SidebarSection: Hashable, Identifiable {
         case .productivity: return "macwindow"
         case .games: return "gamecontroller"
         case .settings: return "gearshape"
+        case .steam: return "square.stack.3d.up.fill"
         }
     }
 }
@@ -171,11 +175,32 @@ private final class SessionMonitor: @unchecked Sendable {
 
 @MainActor
 final class AppModel: ObservableObject {
-    @Published var section: SidebarSection = .allApps
+    @Published var section: SidebarSection = .allApps {
+        didSet {
+            if section != oldValue { searchQuery = ""; selectedAppID = nil }
+        }
+    }
     @Published var apps: [WindowsApp] = []
     @Published var storeApps: [WindowsApp] = []
     @Published var selectedAppID: UUID?
-    @Published var searchQuery: String = ""
+    @Published var searchQuery: String = "" {
+        didSet { if selectedAppID != nil && selectedApp == nil { selectedAppID = nil } }
+    }
+    @Published var focusSearch = UUID()
+    @Published var installStage: InstallationStage?
+    @Published var installerPrefix: WinePrefix?
+    @Published var backgroundAppID: UUID?
+    @Published var backgroundResult: String?
+    @Published var preparingApps: Set<UUID> = []
+    @Published var steamHandoff: [UUID: String] = [:]
+    @Published var lastRequestedShortcut: [UUID: SteamShortcut] = [:]
+    @Published var supportFeedback = false
+    @Published var linkingSteam = false
+
+    var hasWorkInProgress: Bool {
+        isInstalling || linkingSteam || isDownloadingRuntime || !preparingApps.isEmpty ||
+            !steamRequests.isEmpty || tracker.hasActiveSessions
+    }
 
     @Published var runtime: WineRuntime?
     @Published var entitlementProbe: EntitlementProbeResult?
@@ -199,6 +224,12 @@ final class AppModel: ObservableObject {
     @Published var supportNudgeAppName: String? = nil
 
     @Published var launchStates: [UUID: LaunchState] = [:]
+    @Published private(set) var steamOpenings: [UUID: SteamOpening] = [:]
+    private var windowChecks: [UUID: Task<Void, Never>] = [:]
+    #if STEAM_LAB
+    @Published var steamLabMode: SteamLabMode = .compatible
+    #endif
+    @Published private(set) var steamRequests: [UUID: SteamLibrary.Action] = [:]
     @Published var logsByApp: [UUID: [LogLine]] = [:]
     @Published var lastCrashByApp: [UUID: CrashAnalysis] = [:]
     @Published var aotState: FEXAOTState = .idle
@@ -260,7 +291,9 @@ final class AppModel: ObservableObject {
         refreshRuntime()
         refreshCacheStats()
         refreshStoreGames()
+        #if !STEAM_LAB
         refreshOutdatedHostBundlesAndIcons()
+        #endif
 
         if loadedSettings.acceptedTermsVersion >= TermsOfUse.currentVersion {
             let client = self.telemetryClient
@@ -306,7 +339,16 @@ final class AppModel: ObservableObject {
     }
 
     var allVisibleApps: [WindowsApp] {
-        apps + storeApps
+        AppLibrary.visible(saved: apps, discovered: storeApps)
+    }
+
+    var steamClients: [WindowsApp] {
+        apps.filter { $0.isSteamClient && $0.prefixID != nil && $0.steamShortcut == nil }
+    }
+
+    func sendingSteamShortcut(for app: WindowsApp) -> Bool {
+        guard let link = app.steamShortcut else { return false }
+        return steamRequests[link.clientID] == .shortcut(link)
     }
 
     var filteredApps: [WindowsApp] {
@@ -316,30 +358,35 @@ final class AppModel: ObservableObject {
         case .productivity: base = allVisibleApps.filter { $0.kind == .application }
         case .games: base = allVisibleApps.filter { $0.kind == .game }
         case .settings: base = []
+        case .steam: base = []
         }
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return base }
-        return base.filter { $0.name.lowercased().contains(q) }
+        return base.filter { $0.name.localizedStandardContains(q) }
+    }
+
+    var recentApps: [WindowsApp] {
+        guard searchQuery.isEmpty, section == .allApps else { return [] }
+        return Array(filteredApps.filter { $0.lastOpened != nil }.sorted {
+            ($0.lastOpened ?? .distantPast) > ($1.lastOpened ?? .distantPast)
+        }.prefix(3))
     }
 
     var selectedApp: WindowsApp? {
         guard let selectedAppID else { return nil }
-        return allVisibleApps.first { $0.id == selectedAppID }
+        return filteredApps.first { $0.id == selectedAppID }
     }
 
     func refreshStoreGames() {
+        #if !STEAM_LAB
         let prefixes = prefixManager.allPrefixes
-        let savedApps = apps
         Task.detached(priority: .utility) {
-            let discovered = StoreLibraryScanner.scan(prefixes: prefixes)
-            let savedNames = Set(savedApps.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() })
-            let mapped = discovered
-                .filter { !savedNames.contains($0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
-                .map { $0.asWindowsApp() }
+            let mapped = StoreLibraryScanner.scan(prefixes: prefixes).map { $0.asWindowsApp() }
             await MainActor.run { [weak self] in
                 self?.storeApps = mapped
             }
         }
+        #endif
     }
 
     func refreshSystemChecks() {
@@ -378,6 +425,7 @@ final class AppModel: ObservableObject {
     }
 
     func dismissSupportNudge() {
+        supportFeedback = false
         supportNudgeAppName = nil
     }
 
@@ -407,6 +455,9 @@ final class AppModel: ObservableObject {
     // MARK: - Runtime Download & App Updates
 
     func downloadRuntime() {
+        #if STEAM_LAB
+        runtimeDownloadError = t(en: "Use the bundled Steam Lab engine.", es: "Usá el motor incluido en Steam Lab.")
+        #else
         guard !isDownloadingRuntime else { return }
         guard let componentsURL = RuntimeDownloader.configuredComponentsURL() else {
             runtimeDownloadError = t(
@@ -456,6 +507,7 @@ final class AppModel: ObservableObject {
                 self.runtimeDownloadError = error.localizedDescription
             }
         }
+        #endif
     }
 
     static func configuredUpdateFeedURL(
@@ -472,6 +524,9 @@ final class AppModel: ObservableObject {
     }
 
     func checkForAppUpdates() {
+        #if STEAM_LAB
+        appUpdateStatusMessage = t(en: "Updates disabled in Steam Lab.", es: "Actualizaciones desactivadas en Steam Lab.")
+        #else
         guard !isCheckingUpdates else { return }
         guard let feedURL = Self.configuredUpdateFeedURL() else {
             appUpdateStatusMessage = t(
@@ -517,11 +572,41 @@ final class AppModel: ObservableObject {
                 self.appUpdateStatusMessage = error.localizedDescription
             }
         }
+        #endif
     }
 
     // MARK: - Finder Double-Click & Drag-and-Drop
 
+    @discardableResult
+    func revealExisting(_ url: URL) -> Bool {
+        let target = url.standardizedFileURL
+        let matches = apps.filter { $0.executableURL.standardizedFileURL == target }
+        guard let existing = matches.first else { return false }
+        section = .allApps
+        searchQuery = ""
+        selectedAppID = existing.id
+        pendingExistingEntry = nil
+        pendingEntry = nil
+        showToast(t(en: "\(existing.name) is already in your Library", es: "\(existing.name) ya está en Biblioteca"))
+        return true
+    }
+
+    private func canStartEntry() -> Bool {
+        if isInstalling || linkingSteam {
+            showToast(t(en: "Finish the current task first.", es: "Esperá a que termine la tarea en curso."))
+            return false
+        }
+        lastInstalledApp = nil
+        autoStartedAppID = nil
+        return true
+    }
+
     func handleIncomingURLs(_ urls: [URL]) {
+        if let protocolURL = urls.first, HostIntegration.isExternalWindowsURL(protocolURL) {
+            handleProtocolURL(protocolURL)
+            return
+        }
+        guard canStartEntry() else { return }
         for url in urls {
             if HostIntegration.isExternalWindowsURL(url) {
                 handleProtocolURL(url)
@@ -535,6 +620,7 @@ final class AppModel: ObservableObject {
             }
             let ext = url.pathExtension.lowercased()
             guard ext == "exe" || ext == "msi" else { continue }
+            if revealExisting(url) { return }
             let analysis = WindowsEntryClassifier.classify(url)
             if analysis.kind != .unsupported {
                 pendingEntry = PendingEntrySheet(analysis: analysis)
@@ -542,6 +628,8 @@ final class AppModel: ObservableObject {
                 return
             }
         }
+        alert = UserAlert(title: t(en: "Unsupported file", es: "Archivo no compatible"),
+                          message: t(en: "Choose a Windows .exe, .msi or folder.", es: "Elegí una carpeta, un .exe o un .msi de Windows."))
     }
 
     func handleProtocolURL(_ url: URL) {
@@ -587,6 +675,7 @@ final class AppModel: ObservableObject {
     }
 
     func openExistingGamePicker() {
+        guard canStartEntry() else { return }
         let panel = NSOpenPanel()
         panel.title = t(en: "Choose an installed game folder or .exe", es: "Elegí una carpeta o .exe de un juego o app instalada")
         panel.prompt = t(en: "Select", es: "Elegir")
@@ -595,11 +684,12 @@ final class AppModel: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [UTType(filenameExtension: "exe")].compactMap { $0 }
         if panel.runModal() == .OK, let url = panel.url {
-            pendingExistingEntry = PendingExistingEntry(url: url)
+            if !revealExisting(url) { pendingExistingEntry = PendingExistingEntry(url: url) }
         }
     }
 
     func openInstallerPicker() {
+        guard canStartEntry() else { return }
         let panel = NSOpenPanel()
         panel.title = t(en: "Choose a Windows installer (.exe or .msi)", es: "Elegí un instalador de Windows (.exe o .msi)")
         panel.prompt = t(en: "Open", es: "Abrir")
@@ -608,9 +698,14 @@ final class AppModel: ObservableObject {
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [UTType(filenameExtension: "exe"), UTType(filenameExtension: "msi")].compactMap { $0 }
         if panel.runModal() == .OK, let url = panel.url {
-            let analysis = WindowsEntryClassifier.classify(url)
+            if revealExisting(url) { return }
+            var analysis = WindowsEntryClassifier.classify(url)
+            if analysis.kind == .portableExecutable { analysis.kind = .exeInstaller }
             if analysis.kind != .unsupported {
                 pendingEntry = PendingEntrySheet(analysis: analysis)
+            } else {
+                alert = UserAlert(title: t(en: "Unsupported installer", es: "Instalador no compatible"),
+                                  message: analysis.reason)
             }
         }
     }
@@ -623,7 +718,7 @@ final class AppModel: ObservableObject {
         name: String,
         kind: AppKind,
         createMacShortcut: Bool,
-        launchWhenReady: Bool = false
+        steamShortcut: SteamShortcut?
     ) {
         guard let runtime else {
             alert = UserAlert(
@@ -640,6 +735,10 @@ final class AppModel: ObservableObject {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveName = trimmed.isEmpty ? folder.lastPathComponent : trimmed
 
+        backgroundResult = nil
+        installStage = nil
+        installerPrefix = nil
+        autoStartedAppID = nil
         isInstalling = true
         lastInstalledApp = nil
         installProgressText = t(
@@ -675,6 +774,7 @@ final class AppModel: ObservableObject {
                     notes: L10n.t(en: "Added from folder", es: "Agregada desde carpeta", language: lang)
                 )
 
+                newApp.steamShortcut = steamShortcut
                 let exeURL = newApp.executableURL
                 if createMacShortcut {
                     if let shortcut = try? MacAppShortcutGenerator.generate(for: newApp) {
@@ -692,18 +792,7 @@ final class AppModel: ObservableObject {
                 let addedApp = newApp
                 await MainActor.run { [weak self] in
                     guard let self else { return }
-                    self.apps = self.library.apps
-                    self.selectedAppID = addedApp.id
-                    self.isInstalling = false
-                    self.installProgressText = nil
-                    if launchWhenReady {
-                        self.lastInstalledApp = nil
-                        self.pendingExistingEntry = nil
-                        self.launch(addedApp)
-                    } else {
-                        self.lastInstalledApp = addedApp
-                        self.showToast(self.t(en: "\(addedApp.name) is ready", es: "\(addedApp.name) quedó lista"))
-                    }
+                    self.finishRegistration(addedApp, wantedShortcut: createMacShortcut)
                 }
 
                 if enableAOT {
@@ -748,6 +837,10 @@ final class AppModel: ObservableObject {
         }
         guard !isInstalling else { return }
 
+        backgroundResult = nil
+        installStage = nil
+        installerPrefix = nil
+        autoStartedAppID = nil
         isInstalling = true
         lastInstalledApp = nil
         installProgressText = asInstaller
@@ -784,6 +877,8 @@ final class AppModel: ObservableObject {
                         },
                         progress: { [weak self] stage in
                             await MainActor.run { [weak self] in
+                                self?.installerPrefix = prefix
+                                self?.installStage = stage
                                 self?.installProgressText = stage.message(name: name, language: lang)
                             }
                         },
@@ -807,13 +902,8 @@ final class AppModel: ObservableObject {
                     let exeURL = addedApp.executableURL
                     await MainActor.run { [weak self] in
                         guard let self else { return }
-                        self.apps = self.library.apps
-                        self.selectedAppID = addedApp.id
                         self.autoStartedAppID = installation.autoStartedAppID
-                        self.lastInstalledApp = addedApp
-                        self.isInstalling = false
-                        self.installProgressText = nil
-                        self.showToast(self.t(en: "\(addedApp.name) is ready", es: "\(addedApp.name) quedó lista"))
+                        self.finishRegistration(addedApp, wantedShortcut: createMacShortcut)
                     }
 
                     if enableAOT {
@@ -859,6 +949,8 @@ final class AppModel: ObservableObject {
                     await MainActor.run { [weak self] in
                         guard let self else { return }
                         self.apps = self.library.apps
+                        self.section = .allApps
+                        self.searchQuery = ""
                         self.selectedAppID = addedApp.id
                         self.lastInstalledApp = addedApp
                         self.isInstalling = false
@@ -939,9 +1031,166 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func showInstaller() {
+        guard isInstalling, let prefix = installerPrefix else { return }
+        let active = PrefixProcessInspector.processes(inPrefix: prefix.path.path)
+        for proc in active where !PrefixProcessInspector.isBackgroundService(proc) {
+            if let owner = NSRunningApplication(processIdentifier: proc.pid), !owner.isTerminated {
+                NSApplication.shared.yieldActivation(to: owner)
+                if owner.activate(from: .current, options: []) { return }
+            }
+        }
+        alert = UserAlert(title: t(en: "Installer window not found", es: "No encontramos la ventana del instalador"),
+                          message: t(en: "Check the Dock or wait for the next step.", es: "Revisá el Dock o esperá el próximo paso."))
+    }
+
+    func installationReceipt(_ app: WindowsApp, wantedShortcut: Bool) -> String {
+        if wantedShortcut && app.shortcutAppPath == nil {
+            return t(en: "\(app.name) added. Couldn't create the Mac shortcut.",
+                     es: "\(app.name) se agregó. No se pudo crear el acceso de Mac.")
+        }
+        if autoStartedAppID == app.id {
+            return t(en: "\(app.name) installed. Its process has already started.",
+                     es: "Se instaló \(app.name). El proceso ya se inició.")
+        }
+        return t(en: "\(app.name) added to Library", es: "Se agregó \(app.name) a Biblioteca")
+    }
+
+    private func finishRegistration(_ app: WindowsApp, wantedShortcut: Bool) {
+        apps = library.apps
+        isInstalling = false
+        installProgressText = nil
+        installerPrefix = nil
+        installStage = nil
+        if pendingEntry == nil && pendingExistingEntry == nil {
+            backgroundAppID = app.id
+            backgroundResult = installationReceipt(app, wantedShortcut: wantedShortcut)
+        } else {
+            section = .allApps
+            searchQuery = ""
+            selectedAppID = app.id
+            lastInstalledApp = app
+        }
+    }
+
     // MARK: - Launch, Stop, Shortcuts, Removal
 
+    private func watchWindow(for app: WindowsApp, prefix: String) {
+        let id = app.id
+        let expected = app.isSteamClient ? "steamwebhelper.exe" : app.executableURL.lastPathComponent.lowercased()
+        windowChecks[id]?.cancel()
+        steamOpenings[id] = .waiting
+        windowChecks[id] = Task { [weak self] in
+            let start = ContinuousClock.now
+            var check = SteamWindowCheck()
+            while !Task.isCancelled {
+                let window = await Task.detached(priority: .utility) {
+                    SteamWindow.visibleID(inPrefix: prefix, executable: expected)
+                }.value
+                guard !Task.isCancelled, let self else { return }
+                let phase = check.observe(window, elapsed: start.duration(to: .now))
+                if self.steamOpenings[id] != phase { self.steamOpenings[id] = phase }
+                if phase == nil || phase == .unconfirmed {
+                    self.windowChecks[id] = nil
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(800))
+            }
+        }
+    }
+
+    private func finishOpening(_ id: UUID) {
+        windowChecks.removeValue(forKey: id)?.cancel()
+        steamOpenings[id] = nil
+    }
+
+    func openFromLibrary(_ app: WindowsApp) {
+        if app.isSteamClient, app.prefixID != nil {
+            section = .steam(app.id)
+            return
+        }
+        if !isSystemReady && launchStates[app.id]?.isRunning != true {
+            section = .settings
+            return
+        }
+        launch(app)
+    }
+
+    func steamRequest(_ action: SteamLibrary.Action, client: WindowsApp) {
+        guard steamRequests[client.id] == nil,
+              steamOpenings[client.id] == nil || steamOpenings[client.id] == .unconfirmed else {
+            showToast(t(en: "Waiting for Steam…", es: "Esperando a Steam…"))
+            return
+        }
+        guard client.isSteamClient,
+              let prefixID = client.prefixID, let prefix = prefixManager.prefix(id: prefixID),
+              let runtime, let current = library.app(id: client.id), current == client,
+              let source = SteamLibrary(client: client, prefix: prefix, storageRoot: prefixManager.storageRoot) else {
+            alert = UserAlert(title: t(en: "Steam unavailable", es: "Steam no está disponible"),
+                              message: t(en: "Check the local Steam installation.", es: "Revisá la instalación local de Steam."))
+            return
+        }
+        if action == .showClient && launchStates[client.id]?.isRunning != true {
+            launch(client)
+            return
+        }
+        let backend = self.backend
+        let level = settings.logLevel
+        #if STEAM_LAB
+        let mode = steamLabMode
+        #endif
+        steamHandoff[client.id] = nil
+        lastRequestedShortcut[client.id] = nil
+        steamRequests[client.id] = action
+        Task { [weak self] in
+            defer { self?.steamRequests[client.id] = nil }
+            do {
+                let result = try await Task.detached(priority: .userInitiated) {
+                    #if STEAM_LAB
+                    var command = try source.command(for: action, backend: backend, runtime: runtime, logLevel: level)
+                    mode.apply(to: &command, app: client, extraFiles: [])
+                    #else
+                    let command = try source.command(for: action, backend: backend, runtime: runtime, logLevel: level)
+                    #endif
+                    return try await SteamLibrary.send(command)
+                }.value
+                guard let self else { return }
+                guard result == .exited(code: 0) else { throw BlackwineError.launchFailed(result.summary) }
+                switch action {
+                case .install:
+                    self.showToast(self.t(en: "Confirm the installation in Steam.", es: "Confirmá la instalación en Steam."))
+                case .play, .shortcut:
+                    let text = self.t(en: "Sent to Steam. Game window not confirmed.",
+                                      es: "Solicitud enviada a Steam. La ventana del juego aún no se confirmó.")
+                    self.steamHandoff[client.id] = text
+                    if case .shortcut(let link) = action {
+                        self.lastRequestedShortcut[client.id] = link
+                        if var game = self.apps.first(where: { $0.steamShortcut == link }) {
+                            game.lastOpened = Date()
+                            self.updateApp(game)
+                        }
+                    }
+                case .showClient, .downloads: break
+                }
+                try? await Task.sleep(for: .seconds(2))
+            } catch {
+                guard let self else { return }
+                self.alert = UserAlert(title: self.t(en: "Could not contact Steam", es: "No se pudo abrir Steam"),
+                                       message: error.localizedDescription)
+            }
+        }
+    }
+
     func launch(_ app: WindowsApp, extraFiles: [URL] = []) {
+        if let shortcut = (library.app(id: app.id) ?? app).steamShortcut {
+            guard extraFiles.isEmpty, let client = library.app(id: shortcut.clientID) else {
+                alert = UserAlert(title: t(en: "Cannot open with Steam", es: "No se pudo abrir con Steam"),
+                                  message: (extraFiles.isEmpty ? SteamShortcut.Issue.unavailable : .extraFiles).localizedDescription)
+                return
+            }
+            steamRequest(.shortcut(shortcut), client: client)
+            return
+        }
         guard let runtime else {
             alert = UserAlert(
                 title: t(en: "BlackWine is not ready", es: "BlackWine no está listo"),
@@ -963,10 +1212,24 @@ final class AppModel: ObservableObject {
         }
 
         if extraFiles.isEmpty && (tracker.session(for: app.id)?.state.isRunning == true || launchStates[app.id]?.isRunning == true) {
-            activateRunningApp(app, prefix: prefix)
+            if let opening = steamOpenings[app.id] {
+                if opening == .unconfirmed {
+                    watchWindow(for: app, prefix: prefix.path.path)
+                }
+                showToast(t(en: "Waiting for \(app.name)…", es: "Esperando la ventana de \(app.name)…"))
+                return
+            }
+            if !preparingApps.contains(app.id) { activateRunningApp(app, prefix: prefix) }
             return
         }
 
+        preparingApps.insert(app.id)
+        if app.detectedStore == nil && extraFiles.isEmpty {
+            steamOpenings[app.id] = .preparing
+        }
+        #if STEAM_LAB
+        let selectedMode = steamLabMode
+        #endif
         var updated = app
         updated.lastOpened = Date()
         if library.app(id: updated.id) != nil {
@@ -1017,7 +1280,7 @@ final class AppModel: ObservableObject {
                     metricsOutputURL: metricsURL
                 )
 
-                let cmd: LaunchCommand
+                var cmd: LaunchCommand
                 if let hostBundle = MacAppShortcutGenerator.ensureHostBundle(for: app),
                    let hostExec = MacAppShortcutGenerator.hostLaunchExecutable(for: hostBundle.appBundleURL) {
                     var hostEnv: [String: String] = [
@@ -1038,6 +1301,9 @@ final class AppModel: ObservableObject {
                 } else {
                     cmd = directCmd
                 }
+                #if STEAM_LAB
+                selectedMode.apply(to: &cmd, app: app, extraFiles: extraFiles)
+                #endif
 
                 let prefixPath = prefix.path.path
                 let sampler = Task.detached(priority: .utility) {
@@ -1071,7 +1337,14 @@ final class AppModel: ObservableObject {
                     },
                     onStateChange: { [weak self] newState in
                         Task { @MainActor [weak self] in
-                            self?.launchStates[app.id] = newState
+                            guard let self else { return }
+                            self.preparingApps.remove(app.id)
+                            self.launchStates[app.id] = newState
+                            if !newState.isRunning {
+                                self.finishOpening(app.id)
+                            } else if self.steamOpenings[app.id] == .preparing {
+                                self.watchWindow(for: app, prefix: prefixPath)
+                            }
                         }
                         if !newState.isRunning {
                             guard monitor.markExitedOnce() else { return }
@@ -1104,6 +1377,7 @@ final class AppModel: ObservableObject {
                                             let cooldownPassed = lastPrompt == nil
                                                 || Date().timeIntervalSince(lastPrompt!) >= 3 * 86_400
                                             if count == 1 || (count % 3 == 0 && cooldownPassed) {
+                                                self.supportFeedback = false
                                                 self.supportNudgeAppName = app.name
                                                 self.settings.lastSupportPromptAt = Date()
                                             }
@@ -1149,6 +1423,8 @@ final class AppModel: ObservableObject {
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     let failedState = LaunchState.failed(error.localizedDescription)
+                    self.finishOpening(app.id)
+                    self.preparingApps.remove(app.id)
                     self.launchStates[app.id] = failedState
                     self.lastCrashByApp[app.id] = CrashAnalyzer.analyze(
                         logText: "",
@@ -1367,22 +1643,54 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func uninstall(_ app: WindowsApp) {
-        stop(app)
-        if let shortcut = app.shortcutAppPath {
-            MacAppShortcutGenerator.remove(at: shortcut)
+    func canTrashEnvironment(_ app: WindowsApp) -> Bool {
+        guard let id = app.prefixID, let prefix = prefixManager.prefix(id: id) else { return false }
+        return AppLibrary.canTrashEnvironment(of: app, prefix: prefix, root: prefixManager.storageRoot,
+                                              entries: allVisibleApps)
+    }
+
+    func removeEntry(_ app: WindowsApp, includingEnvironment: Bool) {
+        guard let current = library.app(id: app.id), current == app, current.detectedStore == nil,
+              library.apps.filter({ $0.id == app.id }).count == 1,
+              selectedApp?.id == app.id, !isInstalling, !linkingSteam,
+              launchStates[app.id]?.isRunning != true, !sendingSteamShortcut(for: app),
+              steamRequests[app.id] == nil, !tracker.activeSessionIDs.contains(app.id),
+              !apps.contains(where: { $0.steamShortcut?.clientID == app.id }) else {
+            alert = UserAlert(title: t(en: "Cannot remove yet", es: "Todavía no se puede quitar"),
+                              message: t(en: "Check the selection, active tasks and games linked to this client.",
+                                         es: "Revisá la selección, las tareas activas y los juegos vinculados a este cliente."))
+            return
         }
-        if let pid = app.prefixID,
-           let prefix = prefixManager.prefix(id: pid),
-           prefix.name != "Portable",
-           !apps.contains(where: { $0.id != app.id && $0.prefixID == pid }) {
-            try? prefixManager.trashPrefix(id: pid)
+        if includingEnvironment {
+            guard canTrashEnvironment(app), let id = app.prefixID, let prefix = prefixManager.prefix(id: id),
+                  PrefixProcessInspector.isIdle(inPrefix: prefix.path.path) else {
+                alert = UserAlert(title: t(en: "Environment in use", es: "Entorno en uso"),
+                                  message: t(en: "Close its apps first. Shared environments are protected.",
+                                             es: "Cerrá primero sus apps. Los entornos compartidos están protegidos."))
+                return
+            }
         }
-        try? library.remove(id: app.id)
+        do { try library.remove(id: app.id) }
+        catch {
+            alert = UserAlert(title: t(en: "Nothing was removed", es: "No se quitó nada"), message: error.localizedDescription)
+            return
+        }
         apps = library.apps
         lastCrashByApp[app.id] = nil
-        if selectedAppID == app.id { selectedAppID = nil }
-        showToast(t(en: "\(app.name) moved to Trash", es: "\(app.name) movida a la Papelera"))
+        selectedAppID = nil
+        do {
+            if let url = app.shortcutAppPath, FileManager.default.fileExists(atPath: url.path),
+               url.deletingLastPathComponent().resolvingSymlinksInPath().path == AppSettings.shortcutsDirectory.resolvingSymlinksInPath().path,
+               MacAppShortcutGenerator.belongsToEntry(url, id: app.id),
+               !apps.contains(where: { $0.shortcutAppPath == url }) {
+                try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            }
+            if includingEnvironment, let id = app.prefixID { try prefixManager.trashPrefix(id: id) }
+            showToast(t(en: "\(app.name) removed from Library", es: "Se quitó \(app.name) de Biblioteca"))
+        } catch {
+            alert = UserAlert(title: t(en: "Removed from Library. Cleanup incomplete.",
+                                       es: "Se quitó de Biblioteca. Quedaron archivos sin mover."), message: error.localizedDescription)
+        }
     }
 
     func triggerAOTNow() {
@@ -1398,6 +1706,9 @@ final class AppModel: ObservableObject {
     }
 
     func setAsDefaultWindowsHandler() {
+        #if STEAM_LAB
+        showToast(t(en: "Unavailable in Steam Lab", es: "No disponible en Steam Lab"))
+        #else
         let appURL = Bundle.main.bundleURL
         guard appURL.pathExtension.lowercased() == "app" else {
             showToast(t(en: "Open BlackWine.app to configure file associations", es: "Abrí BlackWine.app para configurar la asociación"))
@@ -1419,6 +1730,7 @@ final class AppModel: ObservableObject {
                 )
             }
         }
+        #endif
     }
 
     func showToast(_ message: String) {

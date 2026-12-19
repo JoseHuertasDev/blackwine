@@ -51,3 +51,23 @@ public final class AppLibrary: @unchecked Sendable {
         _apps = next
     }
 }
+
+public extension AppLibrary {
+    /// Auto-discovered store games are read-only. Their IDs survive rescans.
+    static func visible(saved: [WindowsApp], discovered: [WindowsApp]) -> [WindowsApp] {
+        var seen = Set<UUID>()
+        return (saved + discovered).filter { seen.insert($0.id).inserted }
+    }
+
+    static func canTrashEnvironment(of app: WindowsApp, prefix: WinePrefix, root: URL, entries: [WindowsApp]) -> Bool {
+        let folder = prefix.path.resolvingSymlinksInPath()
+        guard app.detectedStore == nil, app.prefixID == prefix.id, prefix.name != "Portable",
+              (try? prefix.path.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+              folder.deletingLastPathComponent().path == root.resolvingSymlinksInPath().appendingPathComponent("Prefixes").path
+        else { return false }
+        return !entries.contains {
+            $0.id != app.id && ($0.prefixID == prefix.id || $0.steamShortcut?.clientID == app.id ||
+                $0.executableURL.resolvingSymlinksInPath().path.hasPrefix(folder.path + "/"))
+        }
+    }
+}

@@ -130,6 +130,10 @@ public enum PrefixProcessInspector {
         return result
     }
 
+    public static func isIdle(inPrefix path: String) -> Bool {
+        !path.isEmpty && processSnapshot(inPrefix: path)?.isEmpty == true
+    }
+
     public static func hasInteractiveProcess(inPrefix prefixPath: String) -> Bool {
         processes(inPrefix: prefixPath).contains { !isBackgroundService($0) }
     }
@@ -220,7 +224,7 @@ public enum PrefixProcessInspector {
         )
     }
 
-    private static func inspectProcess(pid: Int32) -> WinePrefixProcess? {
+    static func inspectProcess(pid: Int32) -> WinePrefixProcess? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size: size_t = 0
         guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else {

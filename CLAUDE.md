@@ -34,7 +34,7 @@ BlackWine se construye sobre el stack nativo ARM64 ([ADR 0001](docs/adr/0001-arq
   - `docs/adr/`: decisiones de arquitectura vigentes ([ADR 0001](docs/adr/0001-arquitectura-wine-arm64-fex.md)).
   - `docs/estado/`: estado actual del proyecto ([2026-12-17-estado-actual.md](docs/estado/2026-12-17-estado-actual.md)).
   - `docs/plan/`: planes vigentes por hitos ([0004-plan-wine-arm64.md](docs/plan/0004-plan-wine-arm64.md), [0005-plan-produccion.md](docs/plan/0005-plan-produccion.md), [0006-plan-performance-lab.md](docs/plan/0006-plan-performance-lab.md)).
-  - `docs/specs/`: referencia técnica FEX HW TSO / AOT ([0030-fex-tso-aot.md](docs/specs/0030-fex-tso-aot.md)).
+  - `docs/specs/`: [Biblioteca](docs/specs/biblioteca.md), [instalación](docs/specs/fin-instalacion.md) y referencia técnica FEX HW TSO / AOT ([0030-fex-tso-aot.md](docs/specs/0030-fex-tso-aot.md)).
 - `packaging/`: empaquetado de distribución para usuarios finales.
   - `packaging/homebrew/`: cask oficial de Homebrew (`packaging/homebrew/blackwine.rb`).
 - `scripts/`: bootstrap clean-room (`bootstrap.sh`), compilación reproducible (`build-{wine,fex,dx12,app}.sh`), empaquetado portable (`bundle-runtime-libs.sh`, `package-runtime.sh`), release notarizado (`release.sh`) y pre-sembrado FEX (`fex-preseed-pdata.py`).

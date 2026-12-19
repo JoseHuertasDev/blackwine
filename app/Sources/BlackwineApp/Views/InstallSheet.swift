@@ -36,22 +36,22 @@ struct InstallSheet: View {
             HStack(spacing: 14) {
                 iconPreview
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(treatAsInstaller
+                    Text(model.lastInstalledApp?.name ?? (treatAsInstaller
                         ? model.t(en: "Install \(displayTitleName)", es: "Instalar \(displayTitleName)")
                         : model.t(en: "Open \(displayTitleName)", es: "Abrir \(displayTitleName)")
-                    )
+                    ))
                     .font(BWTypography.title)
                     .tracking(BWTypography.titleTracking)
                     .lineLimit(1)
 
                     Text(treatAsInstaller
                         ? model.t(
-                            en: "Installs in BlackWine and shows up in Applications.",
-                            es: "Se instala en BlackWine y queda en Aplicaciones."
+                            en: "Installs in a separate Windows environment.",
+                            es: "Se instala en un entorno de Windows separado."
                         )
                         : model.t(
-                            en: "Open it directly or add a shortcut to Applications.",
-                            es: "Abrilo directo o sumá un acceso a Aplicaciones."
+                            en: "Open once or keep it in your Library.",
+                            es: "Abrilo una vez o guardalo en Biblioteca."
                         )
                     )
                     .font(BWTypography.subheadline)
@@ -71,12 +71,10 @@ struct InstallSheet: View {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 20))
                             .foregroundStyle(BWTheme.liveGreen)
-                        Text(model.t(
-                            en: "\(installed.name) is ready.",
-                            es: "\(installed.name) quedó lista."
-                        ))
-                        .font(BWTypography.headline)
+                        Text(model.installationReceipt(installed, wantedShortcut: createShortcut))
+                            .font(BWTypography.headline)
                     }
+                    if canOpen { SteamLaunchChoice(app: installed) }
                     HStack {
                         Spacer()
                         Button(model.t(en: "Close", es: "Cerrar")) {
@@ -86,26 +84,19 @@ struct InstallSheet: View {
                         .buttonStyle(BWPressButtonStyle(variant: .secondary))
                         .keyboardShortcut(.cancelAction)
                         if canOpen {
-                            Button(model.t(en: "Open Now", es: "Abrir ahora")) {
+                            Button(installed.isSteamClient ? model.t(en: "View games", es: "Ver juegos")
+                                                         : model.t(en: "Open Now", es: "Abrir ahora")) {
                                 model.lastInstalledApp = nil
                                 dismiss()
-                                model.launch(installed)
+                                model.openFromLibrary(installed)
                             }
                             .buttonStyle(BWPressButtonStyle(variant: .primary))
                             .keyboardShortcut(.defaultAction)
                         }
                     }
                 }
-            case .progress(let message):
-                VStack(alignment: .leading, spacing: 12) {
-                    ProgressView()
-                        .controlSize(.regular)
-                    Text(message ?? model.t(en: "Preparing…", es: "Preparando…"))
-                        .font(BWTypography.body)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 8)
+            case .progress:
+                InstallationActivity(compact: false)
             case .form:
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -134,12 +125,14 @@ struct InstallSheet: View {
                         .pickerStyle(.segmented)
                     }
 
+                    #if !STEAM_LAB
                     Toggle(
                         model.t(en: "Add to Applications", es: "Agregar a mis Aplicaciones"),
                         isOn: $createShortcut
                     )
                     .font(BWTypography.body)
                     .tint(BWTheme.ember)
+                    #endif
                 }
 
                 HStack {
@@ -159,7 +152,7 @@ struct InstallSheet: View {
 
                     Button(treatAsInstaller
                         ? model.t(en: "Install", es: "Instalar")
-                        : model.t(en: "Open", es: "Abrir")
+                        : model.t(en: "Add & open", es: "Agregar y abrir")
                     ) {
                         let trimmed = appName.trimmingCharacters(in: .whitespacesAndNewlines)
                         let userEditedName = !trimmed.isEmpty && trimmed != analysis.suggestedName
@@ -185,8 +178,15 @@ struct InstallSheet: View {
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: model.isInstalling)
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: model.lastInstalledApp?.id)
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: isNameEmpty)
+        .alert(item: $model.alert) { item in
+            Alert(title: Text(item.title), message: Text(item.message))
+        }
         .onAppear {
+            #if STEAM_LAB
+            createShortcut = false
+            #else
             createShortcut = model.settings.createMacShortcutsByDefault
+            #endif
         }
         .task {
             if analysis.url.pathExtension.lowercased() == "exe",
@@ -219,6 +219,41 @@ struct InstallSheet: View {
                     .foregroundStyle(BWTheme.emberBright)
             }
             .frame(width: 54, height: 54)
+        }
+    }
+}
+
+struct InstallationActivity: View {
+    let compact: Bool
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                ProgressView().controlSize(.small)
+                Text(model.installProgressText ?? model.t(en: "Preparing…", es: "Preparando…"))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.updatesFrequently)
+                Spacer(minLength: 0)
+                if compact && model.installStage == .installing {
+                    Button(model.t(en: "Show installer", es: "Mostrar instalador")) { model.showInstaller() }
+                        .buttonStyle(BWPressButtonStyle(variant: .secondary))
+                }
+            }
+            if !compact {
+                HStack {
+                    if model.installStage == .installing {
+                        Button(model.t(en: "Show installer", es: "Mostrar instalador")) { model.showInstaller() }
+                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
+                    }
+                    Spacer()
+                    Button(model.t(en: "Continue in background", es: "Seguir en segundo plano")) {
+                        model.pendingEntry = nil
+                        model.pendingExistingEntry = nil
+                    }
+                    .buttonStyle(BWPressButtonStyle(variant: .primary))
+                }
+            }
         }
     }
 }

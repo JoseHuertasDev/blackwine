@@ -127,6 +127,8 @@ public struct WindowsApp: Codable, Identifiable, Hashable, Sendable {
     public var notes: String
     public var dateAdded: Date
     public var lastOpened: Date?
+    /// Optional per-entry route. Older library documents decode as direct launch.
+    public var steamShortcut: SteamShortcut?
 
     public init(
         id: UUID = UUID(),
@@ -236,22 +238,35 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     public static var supportDirectory: URL {
+        #if STEAM_LAB
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(SteamLabMode.bundleID, isDirectory: true)
+        #else
         if let custom = ProcessInfo.processInfo.environment["BLACKWINE_DATA_DIR"], custom.hasPrefix("/") {
             return URL(fileURLWithPath: custom, isDirectory: true)
         }
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("blackwine", isDirectory: true)
+        #endif
     }
 
     public static var cachesDirectory: URL {
+        #if STEAM_LAB
+        supportDirectory.appendingPathComponent("Caches", isDirectory: true)
+        #else
         (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory()))
             .appendingPathComponent("blackwine", isDirectory: true)
+        #endif
     }
 
     public static var shortcutsDirectory: URL {
+        #if STEAM_LAB
+        supportDirectory.appendingPathComponent("Shortcuts", isDirectory: true)
+        #else
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Applications/BlackWine", isDirectory: true)
+        #endif
     }
 }
 

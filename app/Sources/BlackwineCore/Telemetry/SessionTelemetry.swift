@@ -407,6 +407,9 @@ public actor TelemetryClient {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         infoDictionary: [String: Any]? = Bundle.main.infoDictionary
     ) -> URL? {
+        #if STEAM_LAB
+        return nil
+        #else
         let raw = environment["BLACKWINE_TELEMETRY_URL"] ?? (infoDictionary?["BlackWineTelemetryURL"] as? String)
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -417,6 +420,7 @@ public actor TelemetryClient {
             return nil
         }
         return url
+        #endif
     }
 
     public func enqueueAndFlush(_ payload: SessionTelemetryPayload) async {

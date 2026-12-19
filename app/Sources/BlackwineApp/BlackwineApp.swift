@@ -7,10 +7,15 @@ import SwiftUI
 
 @MainActor
 final class BlackwineAppDelegate: NSObject, NSApplicationDelegate {
+    #if STEAM_LAB
+    static let openURLsNotification = NSNotification.Name(SteamLabMode.bundleID + ".openURLs")
+    #else
     static let openURLsNotification = NSNotification.Name("io.blackwine.openURLs")
+    #endif
     static let wineWillActivateNotification = NSNotification.Name("WineAppWillActivateNotification")
     var onOpenFiles: (([URL]) -> Void)?
     var onPrepareTermination: (() async -> Void)?
+    var confirmQuit: (() -> Bool)?
     var hasActiveSessions: (() -> Bool)?
     private var bufferedURLs: [URL] = []
     private var isTerminatingAfterCleanup = false
@@ -27,7 +32,9 @@ final class BlackwineAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        #if !STEAM_LAB
         LSRegisterURL(Bundle.main.bundleURL as CFURL, true)
+        #endif
 
         DistributedNotificationCenter.default().addObserver(
             self,
@@ -49,6 +56,7 @@ final class BlackwineAppDelegate: NSObject, NSApplicationDelegate {
               let onPrepareTermination else {
             return .terminateNow
         }
+        guard confirmQuit?() == true else { return .terminateCancel }
         isTerminatingAfterCleanup = true
         Task { @MainActor in
             await onPrepareTermination()
@@ -162,8 +170,14 @@ struct BlackwineApp: App {
         }
     }
 
+    #if STEAM_LAB
+    private static let windowTitle = "BlackWine · Biblioteca"
+    #else
+    private static let windowTitle = "BlackWine"
+    #endif
+
     var body: some Scene {
-        Window("BlackWine", id: "main") {
+        Window(Self.windowTitle, id: "main") {
             ContentView()
                 .environmentObject(model)
                 .preferredColorScheme(.dark)
@@ -173,7 +187,26 @@ struct BlackwineApp: App {
                         model.handleIncomingURLs(urls)
                     }
                     delegate.hasActiveSessions = {
-                        model.tracker.hasActiveSessions
+                        model.hasWorkInProgress
+                    }
+                    delegate.confirmQuit = {
+                        let dialog = NSAlert()
+                        let busy = model.isInstalling || model.linkingSteam || model.isDownloadingRuntime ||
+                            !model.preparingApps.isEmpty || !model.steamRequests.isEmpty
+                        dialog.messageText = busy
+                            ? model.t(en: "A task is in progress", es: "Hay una tarea en curso")
+                            : model.t(en: "Quit BlackWine and close active sessions?", es: "¿Salir de BlackWine y cerrar las sesiones activas?")
+                        dialog.informativeText = busy
+                            ? model.t(en: "Let it finish before quitting. You can hide BlackWine while you wait.",
+                                      es: "Esperá a que termine antes de salir. Podés ocultar BlackWine mientras tanto.")
+                            : model.t(en: "Save your work and game progress first. Hide BlackWine to keep playing.",
+                                      es: "Guardá los cambios y las partidas antes de salir. Podés ocultar BlackWine para seguir jugando.")
+                        dialog.addButton(withTitle: model.t(en: "Cancel", es: "Cancelar"))
+                        dialog.addButton(withTitle: model.t(en: "Hide BlackWine", es: "Ocultar BlackWine"))
+                        if !busy { dialog.addButton(withTitle: model.t(en: "Close sessions and quit", es: "Cerrar sesiones y salir")) }
+                        let result = dialog.runModal()
+                        if result == .alertSecondButtonReturn { NSApplication.shared.hide(nil) }
+                        return !busy && result == .alertThirdButtonReturn
                     }
                     delegate.onPrepareTermination = {
                         await model.prepareForTermination()
@@ -187,6 +220,12 @@ struct BlackwineApp: App {
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unified)
         .commands {
+            CommandGroup(after: .textEditing) {
+                Button(model.t(en: "Search Library", es: "Buscar en Biblioteca")) {
+                    if model.section == .settings { model.section = .allApps }
+                    model.focusSearch = UUID()
+                }.keyboardShortcut("f")
+            }
             CommandGroup(after: .newItem) {
                 Button(model.t(en: "Add Installed Game or App…", es: "Agregar juego o app ya instalada…")) {
                     model.openExistingGamePicker()
@@ -232,6 +271,11 @@ struct BlackwineApp: App {
         guard let app = library.app(id: appID),
               let runtime = backend.discoverRuntime(probeVersion: false) else {
             return
+        }
+        if let shortcut = app.steamShortcut {
+            let code = try? shortcut.launchHeadless(library: library, prefixes: prefixManager, backend: backend,
+                                                    runtime: runtime, logLevel: settings.logLevel, extraFiles: extraFiles)
+            exit(code ?? 1)
         }
         let prefix: WinePrefix?
         if let pid = app.prefixID {
@@ -358,6 +402,29 @@ struct ContentView: View {
                 detailContent
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if model.pendingEntry == nil && model.pendingExistingEntry == nil {
+                if model.isInstalling {
+                    InstallationActivity(compact: true)
+                        .padding(14)
+                        .background(BWTheme.obsidianElevated)
+                } else if let result = model.backgroundResult {
+                    HStack {
+                        Label(result, systemImage: "checkmark.circle")
+                        Spacer()
+                        if let id = model.backgroundAppID {
+                            Button(model.t(en: "Show in Library", es: "Ver en Biblioteca")) {
+                                model.section = .allApps
+                                model.searchQuery = ""
+                                model.selectedAppID = id
+                                model.backgroundResult = nil
+                            }
+                        }
+                        Button(model.t(en: "Dismiss", es: "Cerrar")) { model.backgroundResult = nil }
+                    }.padding(14).background(BWTheme.obsidianElevated)
+                }
+            }
+        }
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -370,27 +437,7 @@ struct ContentView: View {
                     )
                     .transition(.opacity)
                 }
-                Menu {
-                    Button {
-                        model.openExistingGamePicker()
-                    } label: {
-                        Label(
-                            model.t(en: "Add Installed Game or App…", es: "Agregar juego o app ya instalada…"),
-                            systemImage: "folder.badge.plus"
-                        )
-                    }
-                    Button {
-                        model.openInstallerPicker()
-                    } label: {
-                        Label(
-                            model.t(en: "Install from File (.exe / .msi)…", es: "Instalar desde archivo (.exe / .msi)…"),
-                            systemImage: "shippingbox"
-                        )
-                    }
-                } label: {
-                    Label(model.t(en: "Add", es: "Agregar"), systemImage: "plus")
-                }
-                .help(model.t(en: "Add a Windows game or app", es: "Agregá un juego o app de Windows"))
+
             }
         }
         .overlay {
@@ -503,9 +550,12 @@ struct ContentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 3) {
-                        sidebarRow(.allApps, badge: model.apps.count)
-                        sidebarRow(.productivity, badge: model.apps.filter { $0.kind == .application }.count)
-                        sidebarRow(.games, badge: model.apps.filter { $0.kind == .game }.count)
+                        sidebarRow(.allApps, badge: model.allVisibleApps.count)
+                        sidebarRow(.productivity, badge: model.allVisibleApps.filter { $0.kind == .application }.count)
+                        sidebarRow(.games, badge: model.allVisibleApps.filter { $0.kind == .game }.count)
+                        ForEach(model.steamClients) { client in
+                            sidebarRow(.steam(client.id), badge: nil, label: client.name)
+                        }
                     }
 
                     Divider()
@@ -517,7 +567,6 @@ struct ContentView: View {
                 .padding(.horizontal, 10)
             }
 
-            supportSidebarCard
             calmStatusFooter
         }
         .background {
@@ -532,7 +581,7 @@ struct ContentView: View {
         .navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 256)
     }
 
-    private func sidebarRow(_ item: SidebarSection, badge: Int?) -> some View {
+    private func sidebarRow(_ item: SidebarSection, badge: Int?, label: String? = nil) -> some View {
         let isSelected = model.section == item
         return Button {
             withAnimation(BWMotion.ui(reduceMotion: reduceMotion)) {
@@ -544,7 +593,7 @@ struct ContentView: View {
                     .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
                     .foregroundStyle(isSelected ? .white : Color.white.opacity(0.60))
                     .frame(width: 18)
-                Text(item.title(language: model.resolvedLanguage))
+                Text(label ?? item.title(language: model.resolvedLanguage))
                     .font(BWTypography.body)
                     .fontWeight(isSelected ? .semibold : .regular)
                     .foregroundStyle(isSelected ? .white : Color.white.opacity(0.76))
@@ -571,38 +620,6 @@ struct ContentView: View {
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(BWSidebarRowButtonStyle(isSelected: isSelected))
-    }
-
-    private var supportSidebarCard: some View {
-        let platform = model.primarySupportPlatform
-        return Button {
-            NSWorkspace.shared.open(platform.url)
-        } label: {
-            HStack(spacing: 9) {
-                BWSupportBadgeIcon(platform: platform, size: 28)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(platform.primaryLabel(language: model.resolvedLanguage))
-                        .font(BWTypography.caption)
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Text(platform.sidebarSubtitle(language: model.resolvedLanguage))
-                        .font(BWTypography.micro)
-                        .foregroundStyle(Color.white.opacity(0.64))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(BWTheme.emberBright)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-        }
-        .buttonStyle(BWSupportCardButtonStyle())
-        .padding(.horizontal, 10)
-        .padding(.bottom, 10)
-        .help(platform.url.absoluteString)
     }
 
     private var calmStatusFooter: some View {
@@ -643,6 +660,13 @@ struct ContentView: View {
             LibraryView()
         case .settings:
             SettingsView()
+        case .steam(let id):
+            if let client = model.apps.first(where: { $0.id == id }), let prefixID = client.prefixID,
+               let prefix = model.prefixManager.prefix(id: prefixID) {
+                SteamLibraryView(client: client, prefix: prefix).id(id)
+            } else {
+                LibraryView()
+            }
         }
     }
 
@@ -670,59 +694,6 @@ struct ContentView: View {
     }
 }
 
-private struct BWSupportCardButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        CardBody(configuration: configuration)
-    }
-
-    private struct CardBody: View {
-        let configuration: Configuration
-
-        @State private var isHovered = false
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-        @Environment(\.colorSchemeContrast) private var contrast
-
-        var body: some View {
-            let pressed = configuration.isPressed
-            configuration.label
-                .background {
-                    if reduceTransparency {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(pressed ? BWTheme.obsidianElevated : BWTheme.obsidianCard)
-                    } else {
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(
-                                LinearGradient(
-                                    colors: [
-                                        BWTheme.wine.opacity(pressed ? 0.36 : (isHovered ? 0.32 : 0.24)),
-                                        BWTheme.warnAmber.opacity(pressed ? 0.14 : (isHovered ? 0.12 : 0.08)),
-                                    ],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                )
-                            )
-                    }
-                }
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(
-                            BWTheme.crimson.opacity(contrast == .increased ? 0.72 : (isHovered || pressed ? 0.56 : 0.36)),
-                            lineWidth: contrast == .increased ? 1.2 : 0.75
-                        )
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .scaleEffect(reduceMotion ? 1.0 : (pressed ? 0.97 : 1.0))
-                .opacity(pressed ? 0.90 : 1.0)
-                .animation(BWMotion.press(reduceMotion: reduceMotion), value: pressed)
-                .animation(BWMotion.hover(reduceMotion: reduceMotion), value: isHovered)
-                .onHover { hovering in
-                    isHovered = hovering
-                }
-        }
-    }
-}
-
 private struct SupportNudgeBanner: View {
     let appName: String
     @EnvironmentObject private var model: AppModel
@@ -742,30 +713,39 @@ private struct SupportNudgeBanner: View {
                     .font(BWTypography.headline)
                     .foregroundStyle(.white)
 
-                    Text(primary.inviteCopy(language: model.resolvedLanguage))
+                    Text(model.supportFeedback ? primary.inviteCopy(language: model.resolvedLanguage)
+                        : model.t(en: "Your answer isn’t sent anywhere.", es: "Tu respuesta no se envía."))
                         .font(BWTypography.caption)
                         .lineSpacing(BWTypography.captionLineSpacing)
                         .foregroundStyle(Color.white.opacity(0.72))
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                Button {
-                    NSWorkspace.shared.open(primary.url)
-                    model.dismissSupportNudge()
-                } label: {
-                    Label(
-                        primary.primaryLabel(language: model.resolvedLanguage),
-                        systemImage: primary.systemImage
-                    )
-                }
-                .buttonStyle(BWPressButtonStyle(variant: .primary))
+                if !model.supportFeedback {
+                    Button(model.t(en: "It worked", es: "Funcionó bien")) { model.supportFeedback = true }
+                    Button(model.t(en: "I had issues", es: "Tuve problemas")) {
+                        model.dismissSupportNudge()
+                        model.showGraphicsGuide = true
+                    }
+                } else {
+                    Button {
+                        NSWorkspace.shared.open(primary.url)
+                        model.dismissSupportNudge()
+                    } label: {
+                        Label(
+                            primary.primaryLabel(language: model.resolvedLanguage),
+                            systemImage: primary.systemImage
+                        )
+                    }
+                    .buttonStyle(BWPressButtonStyle(variant: .primary))
 
-                Button(secondary.shortLabel(language: model.resolvedLanguage)) {
-                    NSWorkspace.shared.open(secondary.url)
-                    model.dismissSupportNudge()
-                }
-                .buttonStyle(BWPressButtonStyle(variant: .secondary))
+                    Button(secondary.shortLabel(language: model.resolvedLanguage)) {
+                        NSWorkspace.shared.open(secondary.url)
+                        model.dismissSupportNudge()
+                    }
+                    .buttonStyle(BWPressButtonStyle(variant: .secondary))
 
+                }
                 Button {
                     model.dismissSupportNudge()
                 } label: {

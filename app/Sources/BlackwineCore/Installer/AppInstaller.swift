@@ -240,6 +240,17 @@ public enum AppInstaller {
         }
     }
 
+    /// When a user chose a specific EXE, never scan its parent or substitute a
+    /// different file, even if another one has the same name and a higher score.
+    public static func existingGamePaths(at url: URL) -> [String] {
+        var directory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &directory) else { return [] }
+        if directory.boolValue { return scanFolder(url).map(\.relativePath) }
+        guard url.pathExtension.lowercased() == "exe",
+              let info = try? PEInspector.inspect(url), !info.isDLL, info.machine.isSupportedByBlackwine else { return [] }
+        return [url.lastPathComponent]
+    }
+
     /// Scans a standalone folder (for portable apps or already-extracted folders) and ranks its main `.exe`.
     public static func scanFolder(_ folder: URL, maxDepth: Int = 5, fileManager: FileManager = .default) -> [ExecutableCandidate] {
         let base = folder.standardizedFileURL.resolvingSymlinksInPath()
@@ -252,7 +263,9 @@ public enum AppInstaller {
 
         var results: [ExecutableCandidate] = []
         for case let url as URL in walker {
+            if Task.isCancelled { break }
             let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+            guard resolved.path.hasPrefix(basePath) else { walker.skipDescendants(); continue }
             let rel = String(resolved.path.dropFirst(basePath.count))
             let depth = rel.split(separator: "/").count - 1
             if depth >= maxDepth { walker.skipDescendants() }

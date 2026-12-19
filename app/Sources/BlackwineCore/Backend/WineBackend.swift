@@ -51,6 +51,19 @@ public struct WineBackend: Sendable {
     // MARK: - Runtime Discovery (BLACKWINE_RUNTIME → Custom → Bundle Resources → Support Download → ~/.blackwine/runtime)
 
     public func candidateRoots() -> [(source: RuntimeSource, url: URL)] {
+        #if STEAM_LAB
+        let bundle: Bundle
+        if Bundle.main.bundleIdentifier == SteamLabMode.bundleID {
+            bundle = .main
+        } else if let path = Bundle.main.object(forInfoDictionaryKey: "BlackwineParentAppPath") as? String,
+                  let parent = Bundle(path: path), parent.bundleIdentifier == SteamLabMode.bundleID {
+            bundle = parent
+        } else {
+            return []
+        }
+        guard let resources = bundle.resourceURL else { return [] }
+        return [(.bundled, resources.appendingPathComponent("runtime", isDirectory: true))]
+        #else
         var candidates: [(RuntimeSource, URL)] = []
         if let envPath = ProcessInfo.processInfo.environment["BLACKWINE_RUNTIME"], !envPath.isEmpty {
             candidates.append((.environment, URL(fileURLWithPath: envPath, isDirectory: true)))
@@ -79,6 +92,7 @@ public struct WineBackend: Sendable {
         let devHome = home.appendingPathComponent(".blackwine/runtime", isDirectory: true)
         candidates.append((.devHome, devHome))
         return candidates
+        #endif
     }
 
     public func discoverRuntime(probeVersion: Bool = true) -> WineRuntime? {
@@ -237,6 +251,14 @@ public struct WineBackend: Sendable {
             "FEX_TSOENABLED": "1",
             "WINE_4K_PAGES": "1",
         ]
+        #if STEAM_LAB
+        let home = AppSettings.supportDirectory.appendingPathComponent("WineHome", isDirectory: true)
+        try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        env["HOME"] = home.path
+        env["CFFIXED_USER_HOME"] = home.path
+        env["XDG_CONFIG_HOME"] = home.appendingPathComponent(".config").path
+        env["XDG_CACHE_HOME"] = home.appendingPathComponent(".cache").path
+        #endif
         if runtime.hasMSync {
             env["WINEMSYNC"] = "1"
         }
@@ -489,6 +511,8 @@ public struct WineBackend: Sendable {
         metricsOutputURL: URL? = nil,
         hostPID: Int32? = nil
     ) throws -> LaunchCommand {
+        // A linked game must be handed to Steam before entering this direct path.
+        guard app.steamShortcut == nil else { throw SteamShortcut.Issue.unavailable }
         guard runtime.isNativeArm64 else { throw BlackwineError.runtimeNotArm64(path: runtime.wineBinary.path) }
         guard FileManager.default.isExecutableFile(atPath: runtime.wineBinary.path) else {
             throw BlackwineError.runtimeUnavailable("No se encontró \(runtime.wineBinary.path).")

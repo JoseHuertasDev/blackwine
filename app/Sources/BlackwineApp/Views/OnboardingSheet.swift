@@ -29,10 +29,8 @@ struct OnboardingSheet: View {
         switch step {
         case 1:
             termsStep
-        case 2:
-            systemAndEngineStep
         default:
-            readyStep
+            systemAndEngineStep
         }
     }
 
@@ -82,15 +80,6 @@ struct OnboardingSheet: View {
 
             Spacer()
 
-            HStack(spacing: 5) {
-                ForEach(1...3, id: \.self) { index in
-                    Capsule()
-                        .fill(index == step ? BWTheme.emberBright : (index < step ? BWTheme.liveGreen.opacity(0.75) : Color.white.opacity(0.16)))
-                        .frame(width: index == step ? 20 : 8, height: 6)
-                }
-            }
-            .padding(.trailing, 8)
-
             Picker(
                 model.t(en: "Language", es: "Idioma"),
                 selection: Binding(
@@ -114,14 +103,8 @@ struct OnboardingSheet: View {
     }
 
     private var stepSubtitle: String {
-        switch step {
-        case 1:
-            return model.t(en: "Step 1 of 3 · Terms", es: "Paso 1 de 3 · Términos")
-        case 2:
-            return model.t(en: "Step 2 of 3 · This Mac", es: "Paso 2 de 3 · Tu Mac")
-        default:
-            return model.t(en: "Step 3 of 3 · Ready", es: "Paso 3 de 3 · Listo")
-        }
+        step == 1 ? model.t(en: "Terms and privacy", es: "Términos y privacidad")
+                  : model.t(en: "Set up this Mac", es: "Prepará tu Mac")
     }
 
     // MARK: - Step 1: Terms & Telemetry
@@ -148,7 +131,8 @@ struct OnboardingSheet: View {
                     .lineSpacing(BWTypography.bodyLineSpacing)
                     .foregroundStyle(Color.white.opacity(0.84))
 
-                ForEach(TermsOfUse.localizedSections(language: model.resolvedLanguage)) { section in
+                let sections = TermsOfUse.localizedSections(language: model.resolvedLanguage)
+                ForEach(sections.filter { $0.id == "anonymous-telemetry" } + sections.filter { $0.id != "anonymous-telemetry" }) { section in
                     BWSurfaceCard {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
@@ -227,7 +211,7 @@ struct OnboardingSheet: View {
                                 .foregroundStyle(model.runtime != nil ? BWTheme.liveGreen : BWTheme.warnAmber)
 
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(model.runtime != nil
+                                Text(model.isSystemReady
                                     ? model.t(en: "Engine ready", es: "Motor listo")
                                     : model.t(en: "BlackWine Engine", es: "Motor de BlackWine")
                                 )
@@ -242,6 +226,7 @@ struct OnboardingSheet: View {
                             }
                             Spacer()
 
+                            #if !STEAM_LAB
                             if model.runtime == nil && !model.isDownloadingRuntime {
                                 if RuntimeDownloader.configuredComponentsURL() != nil {
                                     Button(model.t(en: "Install Engine", es: "Instalar motor")) {
@@ -255,6 +240,7 @@ struct OnboardingSheet: View {
                                     .buttonStyle(BWPressButtonStyle(variant: .secondary))
                                 }
                             }
+                            #endif
                         }
 
                         if model.isDownloadingRuntime {
@@ -292,6 +278,13 @@ struct OnboardingSheet: View {
     }
 
     private var engineSubtitle: String {
+        if !model.hasCompletedInitialRuntimeCheck { return model.t(en: "Checking…", es: "Comprobando…") }
+        #if STEAM_LAB
+        if model.runtime == nil { return model.t(en: "The bundled engine is missing.", es: "No se encontró el motor incluido en la app.") }
+        #endif
+        if model.runtime != nil && !model.isSystemReady {
+            return model.t(en: "Check the requirements before launching.", es: "Revisá los requisitos antes de abrir una app.")
+        }
         if let runtime = model.runtime {
             if runtime.source == .bundled {
                 if let ver = runtime.version {
@@ -324,105 +317,8 @@ struct OnboardingSheet: View {
         }
         return model.t(
             en: "No engine found. Pick a runtime folder or build it from source.",
-            es: "No se encontró el motor. Elegí una carpeta de runtime o compilalo desde el código."
+            es: "No se encontró el motor. Elegí la carpeta del motor para continuar."
         )
-    }
-
-    // MARK: - Step 3: Ready + Support
-
-    private var readyStep: some View {
-        let primary = model.primarySupportPlatform
-        let secondary = model.secondarySupportPlatform
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(model.t(
-                    en: "Ready",
-                    es: "Listo"
-                ))
-                .font(BWTypography.title)
-                .tracking(BWTypography.titleTracking)
-                .foregroundStyle(.white)
-
-                BWSurfaceCard {
-                    VStack(alignment: .leading, spacing: 14) {
-                        tipRow(
-                            symbol: "folder.badge.plus",
-                            title: model.t(
-                                en: "Already have a game folder?",
-                                es: "¿Ya tenés la carpeta del juego?"
-                            ),
-                            detail: model.t(
-                                en: "Drop it here or click +. Your files stay where they are.",
-                                es: "Arrastrala acá o tocá +. Tus archivos no se mueven ni se tocan."
-                            )
-                        )
-
-                        Divider().overlay(Color.white.opacity(0.08))
-
-                        tipRow(
-                            symbol: "shippingbox.fill",
-                            title: model.t(
-                                en: "Have an installer?",
-                                es: "¿Tenés un instalador?"
-                            ),
-                            detail: model.t(
-                                en: "Double-click any .exe or .msi in Finder, or drop it here.",
-                                es: "Hacé doble clic en un .exe o .msi desde Finder, o arrastralo acá."
-                            )
-                        )
-                    }
-                    .padding(16)
-                }
-
-                BWSurfaceCard(glowTint: BWTheme.crimson) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 12) {
-                            BWSupportBadgeIcon(platform: primary, size: 32)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(model.t(
-                                    en: "Free and open source",
-                                    es: "Gratis y open source"
-                                ))
-                                .font(BWTypography.headline)
-                                .foregroundStyle(.white)
-                                Text(primary.inviteCopy(language: model.resolvedLanguage))
-                                    .font(BWTypography.subheadline)
-                                    .lineSpacing(BWTypography.subheadlineLineSpacing)
-                                    .foregroundStyle(Color.white.opacity(0.75))
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-
-                        HStack(spacing: 10) {
-                            Button {
-                                NSWorkspace.shared.open(primary.url)
-                            } label: {
-                                Label(
-                                    primary.primaryLabel(language: model.resolvedLanguage),
-                                    systemImage: primary.systemImage
-                                )
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .primary))
-
-                            Button {
-                                NSWorkspace.shared.open(secondary.url)
-                            } label: {
-                                Label(
-                                    secondary.shortLabel(language: model.resolvedLanguage),
-                                    systemImage: secondary.systemImage
-                                )
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
-                        }
-                    }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .padding(22)
-        }
-        .scrollContentBackground(.hidden)
-        .bwScrollEdgeFade(top: 28, bottom: 28)
     }
 
     // MARK: - Footer
@@ -439,6 +335,7 @@ struct OnboardingSheet: View {
 
                 Button(model.t(en: "Agree & Continue", es: "Aceptar y continuar")) {
                     model.acceptTermsAndContinue()
+                    if model.isSystemReady { model.finishOnboarding(); return }
                     movingForward = true
                     withAnimation(BWMotion.ui(reduceMotion: reduceMotion)) {
                         step = 2
@@ -446,7 +343,7 @@ struct OnboardingSheet: View {
                 }
                 .buttonStyle(BWPressButtonStyle(variant: .primary))
                 .keyboardShortcut(.defaultAction)
-            } else if step == 2 {
+            } else {
                 Button(model.t(en: "Back", es: "Atrás")) {
                     movingForward = false
                     withAnimation(BWMotion.ui(reduceMotion: reduceMotion)) {
@@ -463,54 +360,17 @@ struct OnboardingSheet: View {
                 }
                 .buttonStyle(BWPressButtonStyle(variant: .subtle))
 
-                Button(model.t(en: "Continue", es: "Continuar")) {
-                    movingForward = true
-                    withAnimation(BWMotion.ui(reduceMotion: reduceMotion)) {
-                        step = 3
-                    }
-                }
-                .buttonStyle(BWPressButtonStyle(variant: .primary))
-                .disabled(model.systemReport.isBlocked || model.isDownloadingRuntime)
-                .keyboardShortcut(.defaultAction)
-            } else {
-                Button(model.t(en: "Back", es: "Atrás")) {
-                    movingForward = false
-                    withAnimation(BWMotion.ui(reduceMotion: reduceMotion)) {
-                        step = 2
-                    }
-                }
-                .buttonStyle(BWPressButtonStyle(variant: .secondary))
-
-                Spacer()
-
-                Button(model.t(en: "Open Library", es: "Ir a la biblioteca")) {
+                Button(model.isSystemReady ? model.t(en: "Open Library", es: "Ir a Biblioteca")
+                                           : model.t(en: "Browse only", es: "Solo explorar")) {
                     model.finishOnboarding()
                 }
                 .buttonStyle(BWPressButtonStyle(variant: .primary))
+                .disabled(model.isDownloadingRuntime)
                 .keyboardShortcut(.defaultAction)
             }
         }
         .padding(.horizontal, 22)
-        .padding(.vertical, 14)
-    }
-
-    private func tipRow(symbol: String, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(BWTheme.emberBright)
-                .frame(width: 24)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(BWTypography.headline)
-                    .foregroundStyle(.white)
-                Text(detail)
-                    .font(BWTypography.subheadline)
-                    .lineSpacing(BWTypography.subheadlineLineSpacing)
-                    .foregroundStyle(Color.white.opacity(0.72))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
+        .padding(.vertical, 16)
     }
 
     private func requirementSymbol(_ status: RequirementStatus) -> String {
