@@ -64,6 +64,33 @@ if [[ "$STEP" == "install" || "$STEP" == "all" ]]; then
   echo "==> Installing Wine into $INST..."
   make -C "$SRC" -j"$JOBS" install > "$BW_LOGS/wine-install.log" 2>&1
   echo "==> Wine install finished."
+  # Stage open-source SIL OFL Liberation fonts under the metric-compatible names listed in
+  # wine.inf [FontFiles] so prefixes initialize cleanly and Unity/dynamic-font apps find them.
+  FONT_DEST="$INST/share/wine/fonts"
+  FONT_SRC=""
+  for candidate in "$HOME/Library/Fonts" "/Library/Fonts" "/opt/homebrew/share/fonts"; do
+    if [[ -f "$candidate/LiberationSans-Regular.ttf" ]]; then
+      FONT_SRC="$candidate"
+      break
+    fi
+  done
+  if [[ -n "$FONT_SRC" && -d "$FONT_DEST" ]]; then
+    echo "==> Staging Liberation fonts from $FONT_SRC into $FONT_DEST..."
+    cp -f "$FONT_SRC/LiberationSans-Regular.ttf"    "$FONT_DEST/arial.ttf"
+    cp -f "$FONT_SRC/LiberationSans-Bold.ttf"       "$FONT_DEST/arialbd.ttf"
+    cp -f "$FONT_SRC/LiberationSans-Italic.ttf"     "$FONT_DEST/ariali.ttf"
+    cp -f "$FONT_SRC/LiberationSans-BoldItalic.ttf" "$FONT_DEST/arialbi.ttf"
+    cp -f "$FONT_SRC/LiberationSerif-Regular.ttf"    "$FONT_DEST/times.ttf"
+    cp -f "$FONT_SRC/LiberationSerif-Bold.ttf"       "$FONT_DEST/timesbd.ttf"
+    cp -f "$FONT_SRC/LiberationSerif-Italic.ttf"     "$FONT_DEST/timesi.ttf"
+    cp -f "$FONT_SRC/LiberationSerif-BoldItalic.ttf" "$FONT_DEST/timesbi.ttf"
+    cp -f "$FONT_SRC/LiberationMono-Regular.ttf"    "$FONT_DEST/cour.ttf"
+    cp -f "$FONT_SRC/LiberationMono-Bold.ttf"       "$FONT_DEST/courbd.ttf"
+    cp -f "$FONT_SRC/LiberationMono-Italic.ttf"     "$FONT_DEST/couri.ttf"
+    cp -f "$FONT_SRC/LiberationMono-BoldItalic.ttf" "$FONT_DEST/courbi.ttf"
+  else
+    echo "warn: Liberation fonts not found (brew install --cask font-liberation); skipping font staging" >&2
+  fi
   # Wine's `make install` overwrites d3d12/d3d12core/dxgi/d3d11/d3d10core with stock Wine stubs.
   # Re-apply staged Mullion/DXMT binaries automatically when present so DX10-12 stays intact.
   if [[ -f "$BW_BUILD/dxmt-stage/aarch64-windows/d3d12core.dll" ]]; then

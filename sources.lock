@@ -7,7 +7,7 @@ WINE_FORK_HTTPS="https://github.com/JoseHuertasDev/MetalSharp-Wine.git"
 WINE_FORK_SSH="git@github.com:JoseHuertasDev/MetalSharp-Wine.git"
 WINE_UPSTREAM="https://github.com/metalsharp/MetalSharp-Wine.git"
 WINE_BRANCH="blackwine/wine"
-WINE_COMMIT="c45e98d6542b5d9e1f77c997324fe126ad838d21"
+WINE_COMMIT="ace9937f751c4e8ed0ca4699c4a33cfbf4099f49"
 
 # FEX ARM64EC / WoW64 x86/x64 translator (MIT)
 FEX_FORK_HTTPS="https://github.com/JoseHuertasDev/MetalSharp-Wine.git"
