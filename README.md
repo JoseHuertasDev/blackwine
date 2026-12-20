@@ -43,7 +43,7 @@ BlackWine combines open-source components for macOS ARM64, keeps public forks pi
 Windows App (x86 / x64 / ARM64)
   ├── x86/x64 CPU  ──▶ FEX (JoseHuertasDev/MetalSharp-Wine @ blackwine/fex, MIT) + HW TSO + AOT cache
   ├── Win32 / NT   ──▶ Native ARM64 / ARM64EC Wine 12.0+ (JoseHuertasDev/MetalSharp-Wine @ blackwine/wine, LGPL-2.1+)
-  ├── D3D 10/11/12 ──▶ Mullion / DXMT (JoseHuertasDev/mullion @ blackwine, LGPL-2.1+) Metal 4 + FSR 3.1/MetalFX + HDR
+  ├── D3D 10/11/12 ──▶ Mullion / DXMT (JoseHuertasDev/mullion @ main, LGPL-2.1+) Metal 4 + FSR 3.1/MetalFX + HDR
   ├── OpenGL / D3D9──▶ WineMetalGL (LGPL-3.0, planned post-v1.0)
   └── macOS App    ──▶ Native Swift 6 bilingual app (app/, GPL-3.0-or-later)
 ```

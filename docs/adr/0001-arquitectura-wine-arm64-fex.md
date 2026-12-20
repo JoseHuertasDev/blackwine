@@ -23,7 +23,7 @@ BlackWine ofrece una capa de compatibilidad open source para ejecutar aplicacion
    - Se incorporan fixes específicos de macOS en `wine` (Apple Game Mode, Retina/200 % DPI, ClearType, `winemac.drv`, supresión de Dock para helpers y apagado limpio).
    - En producción firmada y notarizada se usa la capability `com.apple.developer.cross-architecture-support` mediante Provisioning Profile embebido en `wine.app` (`io.blackwine.loader`).
 
-2. **Motor gráfico: `JoseHuertasDev/mullion` (rama `blackwine`, LGPL-2.1+) sobre `dttdrv/mullion` (`v0.5.1`).**
+2. **Motor gráfico: `JoseHuertasDev/mullion` (rama `main`, LGPL-2.1+) sobre `dttdrv/mullion` (`v0.5.1`).**
    - Traducción directa D3D10/11/12 → Metal 4 / Metal 3.2 para Wine 12 ARM64EC/i386 (`winemetal.so`).
    - Optimizaciones propias en `airconv` (`ThreadLocalPassPipelines`, elisión BFS de `simdgroup_implicit_membarrier`, `BytecodeDigestMemo`), especialización `LateSamplers`, coalescing `Compute → Compute` en Metal 3, sanitizador `NaN`/`Inf` para MetalFX, clave de cache por modelo de GPU y fixes D3D12 (PSO sin `SV_Position`, `Evict`/`MakeResident`, presupuesto VRAM, `DiscardResource+Clear`).
    - Integración de AMD FSR 3.1 → Apple MetalFX (`amd_fidelityfx_dx12.dll`), HDR10 BT.2408 / Direct Display `BGR10A2Unorm`, `WMTMemoryKeeper`, colector de métricas sin HUD (`BLACKWINE_METRICS_OUT`) y `libAlloyFrameGen{,Core}.dylib` opcional bajo GPL-3.0.
@@ -40,5 +40,5 @@ BlackWine ofrece una capa de compatibilidad open source para ejecutar aplicacion
      - FEX y headers `ffx_api/`: **MIT**.
    - **Política clean-room estricta:** está prohibida cualquier derivación, ingeniería inversa o inclusión de código, headers o símbolos de software propietario de Apple (como `D3DMetal.framework`) o traductores de código cerrado.
    - `blackwine` (`JoseHuertasDev/blackwine`) actúa como repositorio orquestador (`app/`, `scripts/`, `server/`, `packaging/`, `sources.lock`, `Brewfile`, `tests/dx12-smoke/`, `docs/`).
-   - Todo cambio sobre upstreams se mantiene en forks públicos limpios (`JoseHuertasDev/MetalSharp-Wine` ramas `blackwine/wine` y `blackwine/fex`; `JoseHuertasDev/mullion` rama `blackwine`), pineados por SHA en [`sources.lock`](../../sources.lock) y validados con `scripts/bootstrap.sh` + `tools/cleanroom/check.sh`.
+   - Todo cambio sobre upstreams se mantiene en forks públicos limpios (`JoseHuertasDev/MetalSharp-Wine` ramas `blackwine/wine` y `blackwine/fex`; `JoseHuertasDev/mullion` rama `main`), pineados por SHA en [`sources.lock`](../../sources.lock) y validados con `scripts/bootstrap.sh` + `tools/cleanroom/check.sh`.
    - Los binarios embebidos en `BlackWine.app` usan `@rpath` y empaquetan dependencias Homebrew vía `scripts/bundle-runtime-libs.sh`, sin rutas locales `/Users/` ni `/opt/homebrew/`.

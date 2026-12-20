@@ -20,8 +20,8 @@ FEX_COMMIT="c2e74d8290c9ac02ad54b53dc01737779a4bcb2b"
 MULLION_FORK_HTTPS="https://github.com/JoseHuertasDev/mullion.git"
 MULLION_FORK_SSH="git@github.com:JoseHuertasDev/mullion.git"
 MULLION_UPSTREAM="https://github.com/dttdrv/mullion.git"
-MULLION_BRANCH="blackwine"
-MULLION_COMMIT="c09c4b5c45a876c2c01e214f7e0657eb9c055fbc"
+MULLION_BRANCH="main"
+MULLION_COMMIT="ed756be446dfa93366f42e68c11aec325a70f895"
 
 # Alloy Frame Generation helper sources (GPL-3.0; atomic upstream-PR commits on top of v3.0.2)
 ALLOY_FORK_HTTPS="https://github.com/JoseHuertasDev/alloy.git"

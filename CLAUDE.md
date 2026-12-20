@@ -6,7 +6,7 @@ BlackWine se construye sobre el stack nativo ARM64 ([ADR 0001](docs/adr/0001-arq
 
 - **Wine 12.0+ nativo ARM64 / ARM64EC** (`JoseHuertasDev/MetalSharp-Wine` rama `blackwine/wine`, upstream `metalsharp/MetalSharp-Wine`, LGPL-2.1+) con Wine Mono ARM64 (`11.3.0`), Retina/200 % DPI, ClearType, Apple Game Mode, loader empaquetado `wine.app` (`io.blackwine.loader`) y fixes de `winemac.drv` y apagado limpio.
 - **FEX** (`libarm64ecfex.dll` / `libwow64fex.dll`, MIT; `JoseHuertasDev/MetalSharp-Wine` rama `blackwine/fex`, upstream `metalsharp/MetalSharp-Wine` / `FEX-Emu/FEX`) como traductor x86/x64 → ARM64 con Hardware TSO en Apple Silicon y cache AOT persistente en disco.
-- **Mullion / DXMT** (LGPL-2.1+; `JoseHuertasDev/mullion` rama `blackwine`, upstream `dttdrv/mullion`): motor DirectX 10/11/12 → Metal 4 (`MTL4`) / Metal 3.2 con ARM64EC nativo, optimizaciones propias (`airconv` thread-local/barriers, `BytecodeDigestMemo`, PSO sin `SV_Position`), MetalFX/FSR 3.1 (`ffxapi`), HDR BT.2408, `Evict`/`MakeResident`, Memory Keeper y métricas de sesión sin HUD (`BLACKWINE_METRICS_OUT`).
+- **Mullion / DXMT** (LGPL-2.1+; `JoseHuertasDev/mullion` rama `main`, upstream `dttdrv/mullion`): motor DirectX 10/11/12 → Metal 4 (`MTL4`) / Metal 3.2 con ARM64EC nativo, optimizaciones propias (`airconv` thread-local/barriers, `BytecodeDigestMemo`, PSO sin `SV_Position`), MetalFX/FSR 3.1 (`ffxapi`), HDR BT.2408, `Evict`/`MakeResident`, Memory Keeper y métricas de sesión sin HUD (`BLACKWINE_METRICS_OUT`).
 - **WineMetalGL** (LGPL-3.0, planificado post-v1.0) para OpenGL 1.0–4.6 y Direct3D 1–9 directo a Metal.
 - **App macOS nativa (Swift 6, GPL-3.0)** bilingüe (EN/ES) en `app/` (`BlackWine.app` + `blackwinectl`) para abrir juegos y software de escritorio con doble clic o desde carpeta existente (con unos pocos helpers core adaptados de `FlakeIdea/alloy` y `libAlloyFrameGen*.dylib` opcional bajo GPL-3.0).
 
@@ -51,7 +51,7 @@ BlackWine se construye sobre el stack nativo ARM64 ([ADR 0001](docs/adr/0001-arq
 
 ## Convenciones
 
-- **Upstream-first con forks públicos:** cualquier fix o mejora sobre `mullion`, `wine` o `fex` se commitea en una rama atómica de nuestro fork (`origin`) lista para PR a `upstream`, se integra en nuestra rama `blackwine*`, se pushea y se actualiza el commit en `sources.lock`.
+- **Upstream-first con forks públicos:** cualquier fix o mejora sobre `mullion`, `wine` o `fex` se commitea en una rama atómica de nuestro fork (`origin`) lista para PR a `upstream`, se integra en `main` para Mullion o en `blackwine/wine` y `blackwine/fex` para Wine y FEX, se pushea y se actualiza el commit en `sources.lock`.
 - **Verificación antes de cerrar cambios:**
   - `cd app && swift test` y `zsh scripts/build-app.sh release` para cambios en `app/`.
   - `zsh scripts/bootstrap.sh --check && zsh tools/cleanroom/check.sh --strict-sources` antes de cerrar un hito o empaquetar.
