@@ -771,11 +771,11 @@ index eb10404..5085c19 100644
    return GetBytecodeDigestMemo().digest(code, size);
  }
 diff --git a/src/d3d12/d3d12_device.hpp b/src/d3d12/d3d12_device.hpp
-index 9926f3c..8b09ebd 100644
+index 9387dab5..d87e90f7 100644
 --- a/src/d3d12/d3d12_device.hpp
 +++ b/src/d3d12/d3d12_device.hpp
 @@ -41,9 +41,12 @@
- #include "config/config.hpp"
+ #include "com/com_pointer.hpp"
  #include "log/log.hpp"
  #include "sha1/sha1_util.hpp"
 +#include "util_env.hpp"

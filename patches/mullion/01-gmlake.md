@@ -1,6 +1,6 @@
 # 01-gmlake: Pool y coalescencia de rangos libres para buffers GPU en Mullion
 
-- **Componente:** `mullion` (base pineada en [`sources.lock`](../../sources.lock): `ed756be446dfa93366f42e68c11aec325a70f895`)
+- **Componente:** `mullion` (base pineada en [`sources.lock`](../../sources.lock): `5ffb1687048771fa7b680155b6a209a7bb0dee3e`)
 - **Parche:** [`patches/mullion/01-gmlake.patch`](01-gmlake.patch)
 - **Referencia:** GMLake (ASPLOS '24, `arXiv:2401.08156`, `antgroup/glake`)
 
