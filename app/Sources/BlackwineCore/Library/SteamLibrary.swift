@@ -34,7 +34,7 @@ public struct SteamLibrary: Sendable {
     }
 
     public enum Action: Hashable, Sendable {
-        case install(UInt32), play(UInt32), downloads, showClient, shortcut(SteamShortcut)
+        case install(UInt32), play(UInt32), downloads, showClient, shortcut(SteamShortcut), shutdown
 
         var arguments: [String] {
             switch self {
@@ -42,6 +42,7 @@ public struct SteamLibrary: Sendable {
             case .play(let id): ["-silent", "-applaunch", String(id)]
             case .downloads: ["steam://open/downloads"]
             case .showClient: ["steam://open/games"]
+            case .shutdown: ["-shutdown"]
             case .shortcut(let shortcut): ["-silent", "--", "steam://rungameid/\(shortcut.gameID)"]
             }
         }

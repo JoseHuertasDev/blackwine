@@ -206,6 +206,7 @@ final class AppModel: ObservableObject {
     }
 
     private var watches: [SteamPlay: GameWatch] = [:]
+    private var clientWatches: [UUID: Task<Void, Never>] = [:]
     @Published private(set) var steamGames: [SteamPlay: SteamGameSession.Phase] = [:]
     @Published var supportFeedback = false
     @Published var linkingSteam = false
@@ -397,10 +398,11 @@ final class AppModel: ObservableObject {
         steamGames.keys.contains { $0.clientID == clientID } || steamRequests[clientID] != nil
     }
 
-    private func watchGame(_ play: SteamPlay, target: SteamGameTarget?) {
+    private func watchGame(_ play: SteamPlay, target: SteamGameTarget?, events: SteamGameEvents) {
         steamGames[play] = .opening
         var watch = GameWatch(target: target)
         watch.task = Task { [weak self] in
+            var events = events
             while !Task.isCancelled {
                 guard let prior = self?.watches[play] else { return }
                 // Most of a play session only needs one PID lookup. Recheck the
@@ -416,11 +418,15 @@ final class AppModel: ObservableObject {
                 guard !Task.isCancelled, let self, var current = self.watches[play] else { return }
                 if fullCheck { current.lastFullCheck = .now }
                 let elapsed = current.start.duration(to: .now)
-                current.session.observe(sample, elapsed: elapsed)
+                let reportedExit = sample?.isEmpty == true && events.finished()
+                current.session.observe(sample, elapsed: elapsed, steamReportedExit: reportedExit)
                 self.watches[play] = current
                 let next = current.session.phase
                 if next == .ended {
                     self.clearGame(play)
+                    if let client = self.library.app(id: play.clientID), !self.hasDelegatedGame(client.id) {
+                        self.steamRequest(.shutdown, client: client)
+                    }
                     return
                 }
                 if self.steamGames[play] != next { self.steamGames[play] = next }
@@ -436,14 +442,31 @@ final class AppModel: ObservableObject {
         steamGames[play] = nil
     }
 
+    /// Games started in the Windows client have no delegated play to watch.
+    private func watchClient(_ client: WindowsApp, prefix: WinePrefix) {
+        guard let source = SteamLibrary(client: client, prefix: prefix, storageRoot: prefixManager.storageRoot) else { return }
+        clientWatches[client.id]?.cancel()
+        clientWatches[client.id] = Task.detached(priority: .utility) { [weak self] in
+            while !Task.isCancelled {
+                var events = SteamGameEvents(source: source, action: .showClient)
+                do { try await events.waitForLastExit() } catch { return }
+                await MainActor.run { [weak self] in
+                    guard !Task.isCancelled, let self, !self.hasDelegatedGame(client.id),
+                          let current = self.library.app(id: client.id) else { return }
+                    self.steamRequest(.shutdown, client: current)
+                }
+            }
+        }
+    }
+
     func reviewGame(_ play: SteamPlay) {
         guard let phase = steamGames[play], let client = library.app(id: play.clientID) else { return }
         let dialog = NSAlert()
         dialog.addButton(withTitle: t(en: "Cancel", es: "Cancelar"))
         if case .running(let identity) = phase, let target = watches[play]?.target {
             dialog.messageText = t(en: "Quit \(identity.name)?", es: "¿Cerrar \(identity.name)?")
-            dialog.informativeText = t(en: "Save first. Only this game process will be asked to quit. Steam will stay open.",
-                                       es: "Guardá la partida primero. Se pedirá el cierre solo a este proceso. Steam seguirá abierto.")
+            dialog.informativeText = t(en: "Save first. Steam will close when the last game exits.",
+                                       es: "Guardá la partida primero. Steam se cerrará cuando termine el último juego.")
             dialog.addButton(withTitle: t(en: "Quit Game", es: "Cerrar juego"))
             guard dialog.runModal() == .alertSecondButtonReturn, steamGames[play] == phase else { return }
             Task {
@@ -1236,8 +1259,9 @@ final class AppModel: ObservableObject {
 
     func steamRequest(_ action: SteamLibrary.Action, client: WindowsApp) {
         let play = SteamPlay(clientID: client.id, action: action)
+        if action == .shutdown && hasDelegatedGame(client.id) { return }
         guard steamGames[play] == nil, steamRequests[client.id] == nil,
-              steamOpenings[client.id] == nil || steamOpenings[client.id] == .unconfirmed else {
+              action == .shutdown || steamOpenings[client.id] == nil || steamOpenings[client.id] == .unconfirmed else {
             showToast(t(en: "Waiting for Steam…", es: "Esperando a Steam…"))
             return
         }
@@ -1262,6 +1286,11 @@ final class AppModel: ObservableObject {
         Task { [weak self] in
             defer { self?.steamRequests[client.id] = nil }
             do {
+                if action == .shutdown {
+                    try await source.shutdownIfIdle(backend: backend, runtime: runtime, logLevel: level)
+                    return
+                }
+                let events = SteamGameEvents(source: source, action: action)
                 let (result, target, alreadyActive) = try await Task.detached(priority: .userInitiated) {
                     #if STEAM_LAB
                     var command = try source.command(for: action, backend: backend, runtime: runtime, logLevel: level)
@@ -1285,7 +1314,7 @@ final class AppModel: ObservableObject {
                 case .install:
                     self.showToast(self.t(en: "Confirm the installation in Steam.", es: "Confirmá la instalación en Steam."))
                 case .play, .shortcut:
-                    self.watchGame(play, target: target)
+                    self.watchGame(play, target: target, events: events)
                     if alreadyActive {
                         self.showToast(self.t(en: "Game process already active", es: "El proceso del juego ya está activo"))
                     }
@@ -1295,17 +1324,24 @@ final class AppModel: ObservableObject {
                             self.updateApp(game)
                         }
                     }
-                case .showClient, .downloads: break
+                case .showClient, .downloads, .shutdown: break
                 }
             } catch {
                 guard let self else { return }
-                self.alert = UserAlert(title: self.t(en: "Could not contact Steam", es: "No se pudo abrir Steam"),
+                let title = action == .shutdown
+                    ? self.t(en: "Could not quit Steam", es: "No se pudo cerrar Steam")
+                    : self.t(en: "Could not contact Steam", es: "No se pudo abrir Steam")
+                self.alert = UserAlert(title: title,
                                        message: error.localizedDescription)
             }
         }
     }
 
     func launch(_ app: WindowsApp, extraFiles: [URL] = []) {
+        if steamRequests[app.id] == .shutdown {
+            showToast(t(en: "Closing Steam…", es: "Cerrando Steam…"))
+            return
+        }
         if extraFiles.isEmpty, app.detectedStore == .steam, let play = steamPlay(for: app),
            let client = library.app(id: play.clientID) {
             steamRequest(play.action, client: client)
@@ -1471,8 +1507,10 @@ final class AppModel: ObservableObject {
                             self.preparingApps.remove(app.id)
                             self.launchStates[app.id] = newState
                             if !newState.isRunning {
+                                self.clientWatches.removeValue(forKey: app.id)?.cancel()
                                 self.finishOpening(app.id)
                             } else if self.steamOpenings[app.id] == .preparing {
+                                self.watchClient(app, prefix: prefix)
                                 self.watchWindow(for: app, prefix: prefixPath)
                             }
                         }

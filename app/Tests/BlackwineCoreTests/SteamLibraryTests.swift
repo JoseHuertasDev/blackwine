@@ -160,11 +160,62 @@ struct SteamLibraryTests {
         }
     }
 
+    @Test func gameEventsRequireFreshMatchingPairsAndWaitForTheLastProcess() throws {
+        try fixture { source, _ in
+            let logs = source.root.appendingPathComponent("logs")
+            try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+            let file = logs.appendingPathComponent("gameprocess_log.txt")
+            let start = "[2026-12-20 12:45:41] AppID 7 adding PID 1180 as a tracked process\r\n"
+            let end = "[2026-12-20 12:46:27] AppID 7 no longer tracking PID 1180, exit code 0\r\n"
+            try Data((start + end).utf8).write(to: file)
+            var all = SteamGameEvents(source: source, action: .showClient)
+            var game = SteamGameEvents(source: source, action: .play(7))
+            let output = try FileHandle(forWritingTo: file)
+            defer { try? output.close() }
+            try output.seekToEnd()
+            try output.write(contentsOf: Data(end.utf8))
+            #expect(all.finished() == false)
+            try output.write(contentsOf: Data((start + start.replacingOccurrences(of: "AppID 7", with: "AppID 8")).utf8))
+            try output.write(contentsOf: Data(end.utf8.dropLast()))
+            #expect(game.finished() == false)
+            try output.write(contentsOf: Data([10]))
+            #expect(game.finished() == true)
+            #expect(all.finished() == false)
+            try output.write(contentsOf: Data(end.replacingOccurrences(of: "AppID 7", with: "AppID 8").utf8))
+            #expect(all.finished() == true)
+            try output.write(contentsOf: Data(start.utf8))
+            #expect(all.finished() == false)
+        }
+    }
+
+    @Test func shutdownRequiresOnlyTheRegisteredClientAndItsHelpers() throws {
+        try fixture { source, _ in
+            func process(_ name: String, prefix: String? = nil) -> WinePrefixProcess {
+                WinePrefixProcess(pid: 22, executablePath: "/bin/wine", commandLine: name,
+                                  winePrefix: prefix ?? source.prefix.path.path)
+            }
+            let path = #"C:\Program Files (x86)\Steam\steam.exe"#
+            let client = process(path)
+            let helpers = [process("start.exe"), process(#"C:\windows\system32\start.exe"#),
+                           process(#"C:\windows\system32\explorer.exe"#),
+                           process(#"C:\Program Files (x86)\Steam\bin\cef\steamwebhelper.exe"#)]
+            #expect(source.idleClient(in: helpers) == nil)
+            #expect(source.idleClient(in: helpers + [client]) == client)
+            #expect(source.idleClient(in: [process(path, prefix: "/other")]) == nil)
+            #expect(source.idleClient(in: [process(#"C:\Elsewhere\steam.exe"#)]) == nil)
+            for other in [client, process(#"Z:\Games\Game.exe"#), process(#"C:\Games\start.exe"#),
+                          process(#"C:\Games\steamwebhelper.exe"#), process("unknown")] {
+                #expect(source.idleClient(in: helpers + [client, other]) == nil)
+            }
+        }
+    }
+
     @Test func requestsOnlyReachTheSelectedClient() throws {
         try fixture { source, _ in
             let actions: [(SteamLibrary.Action, [String])] = [
                 (.install(7), ["steam://install/7"]), (.play(7), ["-silent", "-applaunch", "7"]),
-                (.downloads, ["steam://open/downloads"]), (.showClient, ["steam://open/games"])
+                (.downloads, ["steam://open/downloads"]), (.showClient, ["steam://open/games"]),
+                (.shutdown, ["-shutdown"])
             ]
             for (action, arguments) in actions {
                 let command = try source.command(for: action) { target in
