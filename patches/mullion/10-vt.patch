@@ -1,0 +1,1292 @@
+diff --git a/src/d3d12/d3d12_command_queue.cpp b/src/d3d12/d3d12_command_queue.cpp
+index 6333630..99fa068 100644
+--- a/src/d3d12/d3d12_command_queue.cpp
++++ b/src/d3d12/d3d12_command_queue.cpp
+@@ -756,8 +756,11 @@ class MTLD3D12CommandQueueImpl : public MTLD3D12Pageable<MTLD3D12CommandQueue, I
+     std::vector<EncoderData *> recorded;
+     std::vector<Com<MTLD3D12CommandAllocator>> allocators;
+   };
++  struct TileMap {
++    std::vector<std::function<void(WMT::MTL4CommandQueue)>> updates;
++  };
+   using Releases = std::vector<std::shared_ptr<void>>;
+-  using HeldItem = std::variant<std::function<void()>, Execute, Releases>;
++  using HeldItem = std::variant<std::function<void()>, Execute, Releases, TileMap>;
+   mullion::mutex held_mutex_;
+   mullion::condition_variable held_changed_;
+   std::deque<HeldItem> held_;
+@@ -2218,6 +2221,16 @@ class MTLD3D12CommandQueueImpl : public MTLD3D12Pageable<MTLD3D12CommandQueue, I
+           }
+           held_.erase(held_.begin() + 1);
+         }
++      } else if (auto *maps = std::get_if<TileMap>(&item)) {
++        // coalesce consecutive tile mapping updates into one Metal 4 synchronization window while preserving FIFO order
++        while (held_.size() > 1 && std::holds_alternative<TileMap>(held_[1])) {
++          auto &next = std::get<TileMap>(held_[1]);
++          maps->updates.insert(
++              maps->updates.end(), std::make_move_iterator(next.updates.begin()),
++              std::make_move_iterator(next.updates.end())
++          );
++          held_.erase(held_.begin() + 1);
++        }
+       }
+       lock.unlock();
+       Trace("held work starts");
+@@ -2228,6 +2241,8 @@ class MTLD3D12CommandQueueImpl : public MTLD3D12Pageable<MTLD3D12CommandQueue, I
+           Commit(work.recorded, std::move(work.allocators), boundaries);
+           if (profile_)
+             diag::Write(diag::Line("span", "execute", work.recorded.size(), GetCurrentThreadId(), began, diag::Now() - began));
++        } else if constexpr (std::is_same_v<T, TileMap>) {
++          CommitTileMaps(work.updates);
+         } else if constexpr (std::is_same_v<T, Releases>) {
+           // destruction can reenter this queue, even when the work has already completed
+           std::function<void()> keeps = [kept = std::move(work)] {};
+@@ -2362,44 +2377,52 @@ private:
+   Rc<Fence> mapped_;
+   uint64_t mapping_value_ = 0;
+ 
+-  // mapping work, in order with the queue's other work: held with it, so the caller goes on to what a held wait
+-  // waits for. `update` owns what it names
++  // commit one or more consecutive tile-mapping updates inside a single Metal 4 synchronization window
++  void
++  CommitTileMaps(std::span<std::function<void(WMT::MTL4CommandQueue)>> updates) {
++    if (updates.empty())
++      return;
++    auto scope = StartCommitting();
++    if (!mapping_queue_) {
++      mapping_queue_ = device_->GetMTLDevice().newMTL4CommandQueue();
++      mapped_ = new Fence(device_->GetMTLDevice());
++    }
++    Trace("tile mappings: waits for the work before");
++    if (!scope.Settle())
++      return;
++    // nothing more reaches the GPU of a removed device (Gate::Run)
++    if (FAILED(device_->RemovedReason()))
++      return;
++    // the heaps it maps from must be resident by now, as for a command buffer
++    device_->CommitResidency();
++    TRACE_IN(Resource, "queue ", this, ": tile mapping ", mapping_value_ + 1, " made (", updates.size(),
++             " batched); queues: ", QueuesInFlight());
++    for (auto &update : updates)
++      update(mapping_queue_);
++    mapping_queue_.signalEvent(mapped_->sharedEvent(), ++mapping_value_);
++    Trace("tile mappings: waits for mapping ", mapping_value_);
++    mapped_->wait(mapping_value_);
++    // a GPU wait orders mapping memory across queues (Metal, Resource synchronization: events)
++    scope.Start();
++    if constexpr (Metal4)
++      if (!scope.inflight->cmdbuf)
++        return;
++    // a process that may be captured has only the CPU wait above: Metal's capture never sees the mapping queue's
++    // signal, so a captured command buffer waiting for it is never scheduled, and every queue stops behind it
++    static const bool capturable = env::getEnvVar("MTL_CAPTURE_ENABLED") == "1";
++    if (!capturable)
++      scope.inflight->cmdbuf.encodeWaitForEvent(mapped_->sharedEvent(), mapping_value_);
++    Trace("tile mappings: done");
++  }
++
++  // mapping work, in order with the queue's other work: held as a TileMap so consecutive UpdateTileMappings /
++  // CopyTileMappings calls coalesce into a single CommitTileMaps window. `update` owns what it names
+   template <typename Update>
+   void
+   Map(Update &&update) {
+-    auto work = [this, update = std::forward<Update>(update)] {
+-      auto scope = StartCommitting();
+-      if (!mapping_queue_) {
+-        mapping_queue_ = device_->GetMTLDevice().newMTL4CommandQueue();
+-        mapped_ = new Fence(device_->GetMTLDevice());
+-      }
+-      Trace("tile mappings: waits for the work before");
+-      if (!scope.Settle())
+-        return;
+-      // nothing more reaches the GPU of a removed device (Gate::Run)
+-      if (FAILED(device_->RemovedReason()))
+-        return;
+-      // the heaps it maps from must be resident by now, as for a command buffer
+-      device_->CommitResidency();
+-      TRACE_IN(Resource, "queue ", this, ": tile mapping ", mapping_value_ + 1, " made; queues: ", QueuesInFlight());
+-      update(mapping_queue_);
+-      mapping_queue_.signalEvent(mapped_->sharedEvent(), ++mapping_value_);
+-      Trace("tile mappings: waits for mapping ", mapping_value_);
+-      mapped_->wait(mapping_value_);
+-      // a GPU wait orders mapping memory across queues (Metal, Resource synchronization: events)
+-      scope.Start();
+-      if constexpr (Metal4)
+-        if (!scope.inflight->cmdbuf)
+-          return;
+-      // a process that may be captured has only the CPU wait above: Metal's capture never sees the mapping queue's
+-      // signal, so a captured command buffer waiting for it is never scheduled, and every queue stops behind it
+-      static const bool capturable = env::getEnvVar("MTL_CAPTURE_ENABLED") == "1";
+-      if (!capturable)
+-        scope.inflight->cmdbuf.encodeWaitForEvent(mapped_->sharedEvent(), mapping_value_);
+-      Trace("tile mappings: done");
+-    };
+-    if (!Hold(work))
+-      work();
++    TileMap batch;
++    batch.updates.emplace_back(std::forward<Update>(update));
++    Hold(std::move(batch), true);
+   }
+ 
+   // Metal lets go of the memory a resource's unmapped tiles had when the resource next has a tile mapped: until then
+@@ -2415,10 +2438,9 @@ private:
+         queue.updateMappings(buffer->buffer(), false, device_->SpareTile(), std::vector<WMTSparseBufferMapping>{
+             {WMTSparseMappingModeMap, buffer->sparse_tile_count, 1, 0}});
+       };
+-    auto &mapped = resource->mapped_tiles;
+-    auto bound = std::find(mapped.begin(), mapped.end(), true);
+-    auto at = tiling.place(bound == mapped.end() ? 0 : bound - mapped.begin());
+-    if (bound != mapped.end())
++    auto bound = resource->tile_table.first_mapped_tile();
++    auto at = tiling.place(bound.value_or(0));
++    if (bound.has_value())
+       return [res = Com(resource), at](WMT::MTL4CommandQueue queue) {
+         auto texture = res->texture->current()->texture();
+         queue.copyMappings(texture, texture, true, std::vector<WMTSparseTextureMappingCopy>{
+@@ -3202,66 +3224,93 @@ public:
+         TRACE_IN(Resource, "  range ", range, ": flags ", range_flags ? uint32_t(range_flags[range]) : 0u, ", heap tile ",
+                  heap_range_offsets ? heap_range_offsets[range] : 0u, ", tiles ",
+                  range_tile_counts ? range_tile_counts[range] : 0u);
+-    // D3D12's regions and heap ranges, walked tile by tile together, become Metal operations over runs of tiles along
+-    // x with consecutive heap tiles. Metal applies them in order, so a tile named twice keeps the last mapping
++    // D3D12's regions and heap ranges are staged in exact order into the resource's virtual-texture page table
++    // (last writer wins on overlaps), diffed against current partial residency, and emitted as coalesced Metal runs.
+     Tiling tiling(resource);
++    if (!tiling.total)
++      return;
++    auto *res = static_cast<MTLD3D12Resource *>(resource);
++    auto *mtl_heap = static_cast<MTLD3D12Heap *>(heap);
++    const uint64_t heap_id = mtl_heap ? mtl_heap->tile_heap_id : 0;
+     D3D12_TILED_RESOURCE_COORDINATE coordinate{};
+     D3D12_TILE_REGION_SIZE size{region_start_coordinates ? 1 : tiling.total};
+     D3D12_TILE_RANGE_FLAGS range_flag = D3D12_TILE_RANGE_FLAG_NONE;
+     UINT range_size = ~0u, range_offset = 0;
+-    std::vector<WMTSparseTextureMapping> operations;
+-    auto &mapped = static_cast<MTLD3D12Resource *>(resource)->mapped_tiles;
+-    mapped.resize(tiling.texture ? tiling.total : 0);
++    auto session = res->tile_table.begin_update(tiling.total);
+     for (UINT region = 0, region_tile = 0, range = 0, range_tile = 0; region < region_count && range < range_count;) {
+       if (!range_tile) {
+         range_flag = range_flags ? range_flags[range] : D3D12_TILE_RANGE_FLAG_NONE;
+         // no counts: one range covers the regions, and several are a tile each
+         range_size = range_tile_counts ? range_tile_counts[range] : range_count == 1 ? ~0u : 1;
+         range_offset = heap_range_offsets ? heap_range_offsets[range] : 0;
++        if (!range_size) {
++          range++;
++          continue;
++        }
+       }
+       if (!region_tile) {
+         coordinate = region_start_coordinates ? region_start_coordinates[region] : coordinate;
+         size = region_sizes ? region_sizes[region] : size;
++        if (!size.NumTiles) {
++          region++;
++          continue;
++        }
+       }
+-      if (range_flag != D3D12_TILE_RANGE_FLAG_SKIP) {
++      if (!(range_flag & D3D12_TILE_RANGE_FLAG_SKIP)) {
+         auto tile = tiling.index(coordinate, size, region_tile);
+-        auto op = tiling.place(tile);
+-        op.mode = range_flag == D3D12_TILE_RANGE_FLAG_NULL ? WMTSparseMappingModeUnmap : WMTSparseMappingModeMap;
+-        if (tiling.texture)
+-          mapped[tile] = op.mode == WMTSparseMappingModeMap;
+-        op.heap_tile = range_flag == D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE ? range_offset : range_offset + range_tile;
+-        auto *last = operations.empty() ? nullptr : &operations.back();
+-        if (last && last->mode == op.mode && last->level == op.level && last->slice == op.slice &&
+-            last->origin.y == op.origin.y && last->origin.z == op.origin.z &&
+-            last->origin.x + last->size.width == op.origin.x &&
+-            (op.mode == WMTSparseMappingModeUnmap || last->heap_tile + last->size.width == op.heap_tile))
+-          last->size.width++;
+-        else
+-          operations.push_back(op);
++        const bool unmap = (range_flag & D3D12_TILE_RANGE_FLAG_NULL) || !heap_id;
++        const UINT heap_tile = (range_flag & D3D12_TILE_RANGE_FLAG_REUSE_SINGLE_TILE) ? range_offset : range_offset + range_tile;
++        session.set(tile, unmap ? 0 : heap_id, unmap ? 0 : heap_tile);
+       }
+       if (++range_tile == range_size)
+         range++, range_tile = 0;
+       if (++region_tile == size.NumTiles)
+         region++, region_tile = 0;
+     }
++    auto diff = session.finish([&](uint32_t tile) -> TilePlacement {
++      auto p = tiling.place(tile);
++      return {uint32_t(p.origin.x), uint32_t(p.origin.y), uint32_t(p.origin.z), uint32_t(p.level), uint32_t(p.slice)};
++    });
++    if (trace::On(trace::Resource) && diff.tiles_elided)
++      TRACE_IN(Resource, "queue ", this, ": UpdateTileMappings diff ", diff.tiles_changed, "/", diff.tiles_examined,
++               " tiles (", diff.ops.size(), " ops, resident ", res->tile_table.resident_tiles(), "/",
++               res->tile_table.total_tiles(), ")");
+     // a texture with all its memory has nothing to map in Metal (MTLD3D12Resource::dense_tiles)
+-    if (operations.empty() || static_cast<MTLD3D12Resource *>(resource)->dense_tiles)
++    if (diff.ops.empty() || res->dense_tiles)
+       return;
++    if (!tiling.texture && diff.any_mapped)
++      device_->MarkSparseTilesMapped();
+     std::function<void(WMT::MTL4CommandQueue)> settle = [](auto) {};
+-    if (operations.back().mode == WMTSparseMappingModeUnmap)
+-      settle = Settle(tiling, static_cast<MTLD3D12Resource *>(resource));
+-    Map([this, texture = tiling.texture, res = Com(static_cast<MTLD3D12Resource *>(resource)), settle = std::move(settle),
+-         heap = Com(static_cast<MTLD3D12Heap *>(heap)), operations = std::move(operations)](WMT::MTL4CommandQueue queue) {
+-      WMT::Object heap_handle = heap != nullptr ? heap->heap : WMT::Heap{};
+-      if (texture) {
++    if (diff.needs_settle)
++      settle = Settle(tiling, res);
++    if (tiling.texture) {
++      std::vector<WMTSparseTextureMapping> operations;
++      operations.reserve(diff.ops.size());
++      for (const auto &op : diff.ops)
++        operations.push_back({
++            op.map ? WMTSparseMappingModeMap : WMTSparseMappingModeUnmap,
++            {op.x, op.y, op.z},
++            {op.width, 1, 1},
++            op.level,
++            op.slice,
++            op.heap_tile,
++        });
++      Map([res = Com(res), settle = std::move(settle), heap = Com(mtl_heap),
++           operations = std::move(operations)](WMT::MTL4CommandQueue queue) {
++        WMT::Object heap_handle = heap != nullptr ? heap->heap : WMT::Heap{};
+         queue.updateMappings(res->texture->current()->texture(), true, heap_handle, operations);
+         settle(queue);
+-        return;
+-      }
+-      // a buffer's tiles are its x
+-      std::vector<WMTSparseBufferMapping> ranges;
+-      for (auto &op : operations)
+-        ranges.push_back({op.mode, op.origin.x, op.size.width, op.heap_tile});
++      });
++      return;
++    }
++    // a buffer's tiles are its x
++    std::vector<WMTSparseBufferMapping> ranges;
++    ranges.reserve(diff.ops.size());
++    for (const auto &op : diff.ops)
++      ranges.push_back({op.map ? WMTSparseMappingModeMap : WMTSparseMappingModeUnmap, op.x, op.width, op.heap_tile});
++    Map([this, res = Com(res), settle = std::move(settle), heap = Com(mtl_heap),
++         ranges = std::move(ranges)](WMT::MTL4CommandQueue queue) {
++      WMT::Object heap_handle = heap != nullptr ? heap->heap : WMT::Heap{};
+       queue.updateMappings(res->buffer->current()->buffer(), false, heap_handle, ranges);
+       settle(queue);
+       device_->UpdateSparseBufferMappings(res->buffer->current(), ranges);
+@@ -3275,48 +3324,67 @@ public:
+   ) {
+     TRACE_IN(Resource, "queue ", this, ": CopyTileMappings from ", src_resource, " to ", dst_resource, ", ",
+              region_size ? region_size->NumTiles : 0u, " tiles, flags ", uint32_t(flags));
++    if (!region_size || !region_size->NumTiles)
++      return;
+     Tiling source(src_resource), destination(dst_resource);
+     if (source.texture != destination.texture) {
+       ERR("CopyTileMappings: Metal copies mappings between buffers or between textures only");
+       return;
+     }
+-    std::vector<WMTSparseTextureMappingCopy> operations;
++    if (!source.total || !destination.total)
++      return;
+     auto src = static_cast<MTLD3D12Resource *>(src_resource), dst = static_cast<MTLD3D12Resource *>(dst_resource);
+-    src->mapped_tiles.resize(source.texture ? source.total : 0);
+-    dst->mapped_tiles.resize(source.texture ? destination.total : 0);
+-    const auto mapped = src->mapped_tiles;
+-    bool unmaps = false;
+-    for (UINT n = 0; n < region_size->NumTiles; n++) {
+-      auto from_tile = source.index(*src_region_start_coordinate, *region_size, n);
+-      auto to_tile = destination.index(*dst_region_start_coordinate, *region_size, n);
+-      auto from = source.place(from_tile), to = destination.place(to_tile);
+-      operations.push_back({from.origin, from.size, from.level, from.slice, to.origin, to.level, to.slice});
+-      if (source.texture)
+-        unmaps |= !(dst->mapped_tiles[to_tile] = mapped[from_tile]);
+-    }
+-    // regions of one resource may overlap, with the result of a copy through a temporary one. Metal copies the tiles
+-    // in order, so a copy to later tiles goes from its last tile back, as memmove does
+-    if (src_resource == dst_resource && region_size->NumTiles &&
+-        destination.index(*dst_region_start_coordinate, *region_size, 0) >
+-            source.index(*src_region_start_coordinate, *region_size, 0))
+-      std::reverse(operations.begin(), operations.end());
++    auto diff = TilePageTable::plan_copy(
++        src->tile_table, source.total, dst->tile_table, destination.total, region_size->NumTiles,
++        [&](uint32_t n) { return source.index(*src_region_start_coordinate, *region_size, n); },
++        [&](uint32_t n) { return destination.index(*dst_region_start_coordinate, *region_size, n); },
++        [&](uint32_t tile) -> TilePlacement {
++          auto p = source.place(tile);
++          return {uint32_t(p.origin.x), uint32_t(p.origin.y), uint32_t(p.origin.z), uint32_t(p.level), uint32_t(p.slice)};
++        },
++        [&](uint32_t tile) -> TilePlacement {
++          auto p = destination.place(tile);
++          return {uint32_t(p.origin.x), uint32_t(p.origin.y), uint32_t(p.origin.z), uint32_t(p.level), uint32_t(p.slice)};
++        }
++    );
++    if (trace::On(trace::Resource) && diff.tiles_elided)
++      TRACE_IN(Resource, "queue ", this, ": CopyTileMappings diff ", diff.tiles_changed, "/", diff.tiles_examined,
++               " tiles (", diff.ops.size(), " ops, dst resident ", dst->tile_table.resident_tiles(), "/",
++               dst->tile_table.total_tiles(), ")");
+     // nor between textures of which either has all its memory: such a texture keeps its own
+-    if (src->dense_tiles || dst->dense_tiles)
++    if (diff.ops.empty() || src->dense_tiles || dst->dense_tiles)
+       return;
+-    // a copy of a tile that is not mapped unmaps; which of a buffer's are is not kept here
++    if (!source.texture && dst->tile_table.resident_tiles())
++      device_->MarkSparseTilesMapped();
+     std::function<void(WMT::MTL4CommandQueue)> settle = [](auto) {};
+-    if (unmaps || !source.texture)
++    if (diff.any_unmapped)
+       settle = Settle(destination, dst);
+-    Map([this, texture = source.texture, src = Com(src), dst = Com(dst), settle = std::move(settle),
+-         operations = std::move(operations)](WMT::MTL4CommandQueue queue) {
+-      if (texture) {
++    if (source.texture) {
++      std::vector<WMTSparseTextureMappingCopy> operations;
++      operations.reserve(diff.ops.size());
++      for (const auto &op : diff.ops)
++        operations.push_back({
++            {op.src_x, op.src_y, op.src_z},
++            {op.width, 1, 1},
++            op.src_level,
++            op.src_slice,
++            {op.dst_x, op.dst_y, op.dst_z},
++            op.dst_level,
++            op.dst_slice,
++        });
++      Map([src = Com(src), dst = Com(dst), settle = std::move(settle),
++           operations = std::move(operations)](WMT::MTL4CommandQueue queue) {
+         queue.copyMappings(src->texture->current()->texture(), dst->texture->current()->texture(), true, operations);
+         settle(queue);
+-        return;
+-      }
+-      std::vector<WMTSparseBufferMappingCopy> ranges;
+-      for (auto &op : operations)
+-        ranges.push_back({op.origin.x, 1, op.destination_origin.x});
++      });
++      return;
++    }
++    std::vector<WMTSparseBufferMappingCopy> ranges;
++    ranges.reserve(diff.ops.size());
++    for (const auto &op : diff.ops)
++      ranges.push_back({op.src_x, op.width, op.dst_x});
++    Map([this, src = Com(src), dst = Com(dst), settle = std::move(settle),
++         ranges = std::move(ranges)](WMT::MTL4CommandQueue queue) {
+       queue.copyMappings(src->buffer->current()->buffer(), dst->buffer->current()->buffer(), false, ranges);
+       settle(queue);
+       device_->CopySparseBufferMappings(src->buffer->current(), dst->buffer->current(), ranges);
+diff --git a/src/d3d12/d3d12_device.cpp b/src/d3d12/d3d12_device.cpp
+index de1867a..9182475 100644
+--- a/src/d3d12/d3d12_device.cpp
++++ b/src/d3d12/d3d12_device.cpp
+@@ -180,7 +180,7 @@ public:
+     if (!pResource || !Owns(pResource))
+       return E_INVALIDARG;
+     auto resource = static_cast<MTLD3D12Resource *>(pResource);
+-    if (resource->feedback || !resource->mapped_tiles.empty())
++    if (resource->feedback || !resource->tile_table.empty())
+       return E_INVALIDARG;
+     if (resource->texture && resource->texture->current()) {
+       auto allocation = resource->texture->current();
+@@ -3330,6 +3330,11 @@ public:
+     return sparse_tiles_mapped_.load(std::memory_order_acquire);
+   }
+ 
++  void
++  MarkSparseTilesMapped() override {
++    sparse_tiles_mapped_.store(true, std::memory_order_release);
++  }
++
+   void
+   ImportedBuffer(bool alive) override {
+     if (!alive)
+diff --git a/src/d3d12/d3d12_device.hpp b/src/d3d12/d3d12_device.hpp
+index 9926f3c..61a3434 100644
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -23,6 +23,7 @@
+ #include "d3d12_descriptor_heap.hpp"
+ #include "d3d12_device_interfaces.hpp"
+ #include "d3d12_recording_arena.hpp"
++#include "d3d12_tile_table.hpp"
+ #include "dxgi1_2.h"
+ #include "dxgi_interfaces.h"
+ #include "airconv_public.h"
+@@ -233,8 +234,8 @@ public:
+   virtual void ReleasePrivate() = 0;
+   Rc<Texture> texture;
+   Rc<Buffer> buffer;
+-  // which of a reserved texture's tiles are mapped, as D3D12 numbers them (MTLD3D12CommandQueue::Settle)
+-  std::vector<bool> mapped_tiles;
++  // virtual-texture page table tracking per-tile physical (heap_id, heap_tile) mappings and partial residency
++  TilePageTable tile_table;
+   // a reserved texture whose Metal texture is not sparse, as Metal would keep nothing in some mips of the sparse one's
+   // tail (MTLD3D12Device::SparseTailHolds): it holds all of its memory, and mapping its tiles changes nothing in Metal
+   bool dense_tiles = false;
+@@ -373,12 +374,21 @@ public:
+   std::shared_ptr<void> memory;
+   // a width whose Metal allocation fits in the same D3D placement units, at any valid offset
+   std::atomic<UINT64> fitting_buffer_width{0};
++  // unique monotonic id for virtual-texture tile page tables (0 is reserved for NULL/unmapped)
++  uint64_t tile_heap_id = NextTileHeapId();
+   // a heap of textures alone that the CPU never reaches is private, as its textures then are (Metal places only
+   // resources of the heap's storage mode)
+   bool private_storage = false;
+ 
+   virtual void
+   SetResidencyState(bool resident) {}
++
++private:
++  static uint64_t
++  NextTileHeapId() {
++    static std::atomic<uint64_t> next{1};
++    return next.fetch_add(1, std::memory_order_relaxed);
++  }
+ };
+ 
+ struct Reached {
+@@ -1311,6 +1321,9 @@ public:
+   // reached through a reserved buffer, and an aliasing barrier orders nothing a reserved buffer adds. it is never
+   // false again, so false where a queue encodes a list means no mapping, on that queue or one it waited for, came first
+   virtual bool SparseTilesMapped() = 0;
++  // marks that a reserved buffer tile is mapped immediately on queue submission so concurrent command list recording
++  // observes SparseTilesMapped() even while batched tile updates are queued on the held thread
++  virtual void MarkSparseTilesMapped() = 0;
+   // a buffer placed in a heap of the application's memory (OpenExistingHeapFromAddress, a file mapping, a write watch
+   // heap) is a Metal buffer of its own over those bytes, at a GPU address of its own: once two are alive, work may
+   // reach one memory through two addresses, which an aliasing barrier orders as it does a reserved buffer's
+diff --git a/src/d3d12/d3d12_tile_table.hpp b/src/d3d12/d3d12_tile_table.hpp
+new file mode 100644
+index 0000000..772dfcd
+--- /dev/null
++++ b/src/d3d12/d3d12_tile_table.hpp
+@@ -0,0 +1,408 @@
++/*
++ * Copyright 2026 BlackWine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma once
++
++#include <algorithm>
++#include <cstdint>
++#include <limits>
++#include <optional>
++#include <vector>
++
++namespace mullion {
++
++// Per-tile physical mapping entry in a reserved resource's virtual-texture page table.
++// `touch_gen` occupies the 4 bytes of struct tail padding after `heap_id` + `heap_tile`.
++struct TileMappingEntry {
++  uint64_t heap_id = 0;   // 0 = NULL / unmapped; nonzero = unique monotonic MTLD3D12Heap id
++  uint32_t heap_tile = 0; // tile offset inside the backing heap
++  uint32_t touch_gen = 0; // per-call staging generation for O(k) overlap & net-diff tracking
++
++  constexpr bool
++  mapped() const noexcept {
++    return heap_id != 0;
++  }
++
++  constexpr bool
++  same_mapping(const TileMappingEntry &other) const noexcept {
++    return heap_id == other.heap_id && (!heap_id || heap_tile == other.heap_tile);
++  }
++};
++static_assert(sizeof(TileMappingEntry) == 16);
++
++// Tile placement in Metal coordinates (decoupled from winemetal.h so host tests build standalone).
++struct TilePlacement {
++  uint32_t x = 0;
++  uint32_t y = 0;
++  uint32_t z = 0;
++  uint32_t level = 0;
++  uint32_t slice = 0;
++};
++
++// Coalesced differential mapping operation produced for UpdateTileMappings.
++struct TileUpdateOp {
++  bool map = false; // false = unmap (NULL), true = map to heap_tile
++  uint32_t x = 0;
++  uint32_t y = 0;
++  uint32_t z = 0;
++  uint32_t width = 1;
++  uint32_t level = 0;
++  uint32_t slice = 0;
++  uint32_t heap_tile = 0;
++};
++
++// Coalesced differential mapping copy operation produced for CopyTileMappings.
++struct TileCopyOp {
++  uint32_t src_x = 0;
++  uint32_t src_y = 0;
++  uint32_t src_z = 0;
++  uint32_t width = 1;
++  uint32_t src_level = 0;
++  uint32_t src_slice = 0;
++  uint32_t dst_x = 0;
++  uint32_t dst_y = 0;
++  uint32_t dst_z = 0;
++  uint32_t dst_level = 0;
++  uint32_t dst_slice = 0;
++};
++
++struct TileUpdateResult {
++  std::vector<TileUpdateOp> ops;
++  uint32_t tiles_examined = 0;
++  uint32_t tiles_changed = 0;
++  uint32_t tiles_elided = 0;
++  bool any_mapped = false;   // at least one tile emitted as a Map op
++  bool needs_settle = false; // at least one mapped->unmapped transition without a trailing Map op
++};
++
++struct TileCopyResult {
++  std::vector<TileCopyOp> ops;
++  uint32_t tiles_examined = 0;
++  uint32_t tiles_changed = 0;
++  uint32_t tiles_elided = 0;
++  bool any_unmapped = false; // at least one tile transitioned from mapped to unmapped
++};
++
++// Virtual-texture page table for a D3D12 reserved resource (texture or buffer).
++// Tracks exact partial residency (resident tile count, per-tile (heap_id, heap_tile) bindings),
++// resolves intra-call overlapping updates with D3D12 last-writer-wins semantics, elides redundant
++// no-op updates/copies, and coalesces contiguous x-runs before submitting to Metal.
++class TilePageTable {
++  std::vector<TileMappingEntry> entries_;
++  uint32_t resident_count_ = 0;
++  uint32_t first_mapped_hint_ = 0;
++  uint32_t generation_ = 0;
++
++  uint32_t
++  next_generation() {
++    if (++generation_ == 0) {
++      for (auto &e : entries_)
++        e.touch_gen = 0;
++      generation_ = 1;
++    }
++    return generation_;
++  }
++
++  void
++  note_mapped(uint32_t tile) noexcept {
++    if (resident_count_ == 0 || tile < first_mapped_hint_)
++      first_mapped_hint_ = tile;
++    resident_count_++;
++  }
++
++  void
++  note_unmapped() noexcept {
++    if (resident_count_ > 0)
++      resident_count_--;
++  }
++
++public:
++  struct StagedTile {
++    uint32_t tile;
++    TileMappingEntry prev;
++  };
++
++  class UpdateSession {
++    TilePageTable &table_;
++    uint32_t gen_;
++    uint32_t examined_ = 0;
++    std::vector<StagedTile> touched_;
++
++  public:
++    UpdateSession(TilePageTable &table, uint32_t total_tiles) : table_(table) {
++      table_.ensure_size(total_tiles);
++      gen_ = table_.next_generation();
++    }
++
++    // Stage one tile update in D3D12 region/range order (last writer wins).
++    // `heap_id == 0` represents D3D12_TILE_RANGE_FLAG_NULL (unmapped).
++    void
++    set(uint32_t tile, uint64_t heap_id, uint32_t heap_tile) {
++      if (tile >= table_.entries_.size())
++        return;
++      examined_++;
++      const uint32_t normalized_tile = heap_id ? heap_tile : 0u;
++      auto &cur = table_.entries_[tile];
++      if (cur.touch_gen != gen_) {
++        if (cur.heap_id == heap_id && (!heap_id || cur.heap_tile == normalized_tile))
++          return;
++        touched_.push_back({tile, cur});
++        cur.touch_gen = gen_;
++      }
++      cur.heap_id = heap_id;
++      cur.heap_tile = normalized_tile;
++    }
++
++    // Commit staged changes, update partial-residency counts, and emit coalesced differential ops.
++    template <typename PlaceFn>
++    TileUpdateResult
++    finish(PlaceFn &&place) {
++      TileUpdateResult out;
++      out.tiles_examined = examined_;
++
++      std::vector<uint32_t> unmap_tiles;
++      std::vector<uint32_t> map_tiles;
++      bool any_unmapped_from_resident = false;
++
++      for (const auto &t : touched_) {
++        const auto &cur = table_.entries_[t.tile];
++        if (cur.same_mapping(t.prev))
++          continue;
++        if (!t.prev.mapped() && cur.mapped()) {
++          table_.note_mapped(t.tile);
++        } else if (t.prev.mapped() && !cur.mapped()) {
++          table_.note_unmapped();
++          any_unmapped_from_resident = true;
++        }
++        if (cur.mapped())
++          map_tiles.push_back(t.tile);
++        else
++          unmap_tiles.push_back(t.tile);
++      }
++
++      out.tiles_changed = uint32_t(unmap_tiles.size() + map_tiles.size());
++      out.tiles_elided = examined_ >= out.tiles_changed ? examined_ - out.tiles_changed : 0;
++      out.any_mapped = !map_tiles.empty();
++
++      if (out.tiles_changed == 0)
++        return out;
++
++      // Changed tiles are unique and disjoint: sort each partition by virtual tile index when
++      // needed so contiguous runs along x coalesce into minimal Metal mapping operations.
++      if (unmap_tiles.size() > 1 && !std::is_sorted(unmap_tiles.begin(), unmap_tiles.end()))
++        std::sort(unmap_tiles.begin(), unmap_tiles.end());
++      if (map_tiles.size() > 1 && !std::is_sorted(map_tiles.begin(), map_tiles.end()))
++        std::sort(map_tiles.begin(), map_tiles.end());
++
++      auto emit = [&](uint32_t tile, bool is_map) {
++        TilePlacement p = place(tile);
++        uint32_t htile = is_map ? table_.entries_[tile].heap_tile : 0u;
++        if (!out.ops.empty()) {
++          auto &last = out.ops.back();
++          if (last.map == is_map && last.level == p.level && last.slice == p.slice && last.y == p.y &&
++              last.z == p.z && last.x + last.width == p.x &&
++              (!is_map || last.heap_tile + last.width == htile)) {
++            last.width++;
++            return;
++          }
++        }
++        out.ops.push_back(TileUpdateOp{is_map, p.x, p.y, p.z, 1u, p.level, p.slice, htile});
++      };
++
++      // Emit unmaps before maps on disjoint tiles: any trailing Map operation settles Metal's
++      // unmapped tiles automatically, avoiding a separate Settle() submission.
++      for (uint32_t tile : unmap_tiles)
++        emit(tile, false);
++      for (uint32_t tile : map_tiles)
++        emit(tile, true);
++
++      out.needs_settle = any_unmapped_from_resident && map_tiles.empty();
++      return out;
++    }
++  };
++
++  void
++  ensure_size(uint32_t total_tiles) {
++    if (entries_.size() == total_tiles)
++      return;
++    if (entries_.size() > total_tiles) {
++      for (uint32_t i = total_tiles; i < entries_.size(); ++i)
++        if (entries_[i].mapped())
++          note_unmapped();
++      if (first_mapped_hint_ >= total_tiles)
++        first_mapped_hint_ = 0;
++    }
++    entries_.resize(total_tiles);
++  }
++
++  bool
++  empty() const noexcept {
++    return entries_.empty();
++  }
++
++  uint32_t
++  total_tiles() const noexcept {
++    return uint32_t(entries_.size());
++  }
++
++  uint32_t
++  resident_tiles() const noexcept {
++    return resident_count_;
++  }
++
++  bool
++  is_unmapped() const noexcept {
++    return resident_count_ == 0;
++  }
++
++  bool
++  is_fully_resident() const noexcept {
++    return !entries_.empty() && resident_count_ == entries_.size();
++  }
++
++  bool
++  is_partially_resident() const noexcept {
++    return resident_count_ > 0 && resident_count_ < entries_.size();
++  }
++
++  TileMappingEntry
++  entry(uint32_t tile) const noexcept {
++    return tile < entries_.size() ? entries_[tile] : TileMappingEntry{};
++  }
++
++  // O(1) amortized lookup of any currently mapped tile (used by Metal unmap settling).
++  std::optional<uint32_t>
++  first_mapped_tile() {
++    if (resident_count_ == 0 || entries_.empty())
++      return std::nullopt;
++    const uint32_t n = uint32_t(entries_.size());
++    if (first_mapped_hint_ < n && entries_[first_mapped_hint_].mapped())
++      return first_mapped_hint_;
++    for (uint32_t i = first_mapped_hint_; i < n; ++i) {
++      if (entries_[i].mapped()) {
++        first_mapped_hint_ = i;
++        return i;
++      }
++    }
++    for (uint32_t i = 0; i < first_mapped_hint_ && i < n; ++i) {
++      if (entries_[i].mapped()) {
++        first_mapped_hint_ = i;
++        return i;
++      }
++    }
++    return std::nullopt;
++  }
++
++  UpdateSession
++  begin_update(uint32_t total_tiles) {
++    return UpdateSession(*this, total_tiles);
++  }
++
++  // Plan and apply a D3D12 CopyTileMappings call between `src` and `dst` (which may alias).
++  // Preserves temporary-snapshot semantics for overlapping self-copies, elides unchanged tiles,
++  // and coalesces contiguous x-runs when source and destination tile ranges do not overlap.
++  template <typename SrcIndexFn, typename DstIndexFn, typename SrcPlaceFn, typename DstPlaceFn>
++  static TileCopyResult
++  plan_copy(
++      TilePageTable &src, uint32_t src_total, TilePageTable &dst, uint32_t dst_total, uint32_t num_tiles,
++      SrcIndexFn &&src_index, DstIndexFn &&dst_index, SrcPlaceFn &&src_place, DstPlaceFn &&dst_place
++  ) {
++    TileCopyResult out;
++    src.ensure_size(src_total);
++    dst.ensure_size(dst_total);
++    if (!num_tiles || !src_total || !dst_total)
++      return out;
++
++    struct Item {
++      uint32_t from;
++      uint32_t to;
++      TileMappingEntry src_entry;
++    };
++    std::vector<Item> items;
++    items.reserve(num_tiles);
++
++    uint32_t min_from = std::numeric_limits<uint32_t>::max(), max_from = 0;
++    uint32_t min_to = std::numeric_limits<uint32_t>::max(), max_to = 0;
++    for (uint32_t n = 0; n < num_tiles; ++n) {
++      uint32_t from = src_index(n);
++      uint32_t to = dst_index(n);
++      if (from >= src_total || to >= dst_total)
++        continue;
++      items.push_back({from, to, src.entries_[from]});
++      min_from = std::min(min_from, from);
++      max_from = std::max(max_from, from);
++      min_to = std::min(min_to, to);
++      max_to = std::max(max_to, to);
++    }
++
++    out.tiles_examined = uint32_t(items.size());
++    if (items.empty())
++      return out;
++
++    const bool self_overlap = (&src == &dst) && (min_from <= max_to && min_to <= max_from);
++    const bool reverse = self_overlap && items.front().to > items.front().from;
++    const bool can_coalesce = !self_overlap;
++
++    auto process = [&](const Item &item) {
++      auto &cur = dst.entries_[item.to];
++      if (cur.same_mapping(item.src_entry)) {
++        out.tiles_elided++;
++        return;
++      }
++      const bool was_mapped = cur.mapped();
++      const bool now_mapped = item.src_entry.mapped();
++      cur.heap_id = item.src_entry.heap_id;
++      cur.heap_tile = now_mapped ? item.src_entry.heap_tile : 0u;
++      if (!was_mapped && now_mapped) {
++        dst.note_mapped(item.to);
++      } else if (was_mapped && !now_mapped) {
++        dst.note_unmapped();
++        out.any_unmapped = true;
++      }
++      out.tiles_changed++;
++
++      TilePlacement from = src_place(item.from);
++      TilePlacement to = dst_place(item.to);
++      if (can_coalesce && !out.ops.empty()) {
++        auto &last = out.ops.back();
++        if (last.src_level == from.level && last.src_slice == from.slice && last.dst_level == to.level &&
++            last.dst_slice == to.slice && last.src_y == from.y && last.src_z == from.z &&
++            last.dst_y == to.y && last.dst_z == to.z && last.src_x + last.width == from.x &&
++            last.dst_x + last.width == to.x) {
++          last.width++;
++          return;
++        }
++      }
++      out.ops.push_back(TileCopyOp{
++          from.x, from.y, from.z, 1u, from.level, from.slice, to.x, to.y, to.z, to.level, to.slice
++      });
++    };
++
++    if (reverse) {
++      for (size_t i = items.size(); i-- > 0;)
++        process(items[i]);
++    } else {
++      for (const auto &item : items)
++        process(item);
++    }
++
++    return out;
++  }
++};
++
++} // namespace mullion
+diff --git a/tests/host/meson.build b/tests/host/meson.build
+index c26cec3..133ca84 100644
+--- a/tests/host/meson.build
++++ b/tests/host/meson.build
+@@ -197,3 +197,6 @@ test('host_thunk32_args', find_program('python3', native : true),
+ # the router's rules, every one of them, without a GPU or a Windows: the policy takes its input as an argument, so
+ # precedence, the environment and the 32-bit rule are all reachable here
+ test('host_router', executable('host_router', 'router.cpp', override_options : ['cpp_std=c++20'], native : true), suite : 'host')
++# virtual-texture tile page table: partial residency, differential UpdateTileMappings and CopyTileMappings
++test('host_tile_table', executable('host_tile_table', 'tile_table.cpp', override_options : ['cpp_std=c++20'], native : true),
++     suite : 'host')
+diff --git a/tests/host/tile_table.cpp b/tests/host/tile_table.cpp
+new file mode 100644
+index 0000000..2b4238d
+--- /dev/null
++++ b/tests/host/tile_table.cpp
+@@ -0,0 +1,412 @@
++// Host unit tests for virtual-texture partial residency and differential D3D12 tile mapping (d3d12_tile_table.hpp).
++#include "../../src/d3d12/d3d12_tile_table.hpp"
++
++#include <cassert>
++#include <cstdint>
++#include <cstdio>
++#include <random>
++#include <vector>
++
++using namespace mullion;
++
++namespace {
++
++// Simple 2D multi-mip texture tiling layout:
++// mip 0: 4x4 (16 tiles, indices 0..15)
++// mip 1: 2x2 (4 tiles, indices 16..19)
++// mip 2: 1x1 (1 tile, index 20)
++// total per slice = 21 tiles, 2 slices = 42 tiles
++struct TestTexLayout {
++  static constexpr uint32_t kSliceTiles = 21;
++  static constexpr uint32_t kTotalTiles = 42;
++
++  static TilePlacement
++  place(uint32_t tile) {
++    uint32_t slice = tile / kSliceTiles;
++    uint32_t r = tile % kSliceTiles;
++    if (r < 16)
++      return {r % 4, r / 4, 0, 0, slice};
++    r -= 16;
++    if (r < 4)
++      return {r % 2, r / 2, 0, 1, slice};
++    return {0, 0, 0, 2, slice};
++  }
++
++  static uint32_t
++  unplace(uint32_t x, uint32_t y, uint32_t level, uint32_t slice) {
++    uint32_t base = slice * kSliceTiles;
++    if (level == 0)
++      return base + y * 4 + x;
++    if (level == 1)
++      return base + 16 + y * 2 + x;
++    return base + 20;
++  }
++};
++
++struct ShadowTile {
++  uint64_t heap_id = 0;
++  uint32_t heap_tile = 0;
++  bool
++  operator==(const ShadowTile &) const = default;
++};
++
++static void
++apply_update_ops_tex(std::vector<ShadowTile> &gpu, uint64_t heap_id, const std::vector<TileUpdateOp> &ops) {
++  for (const auto &op : ops) {
++    for (uint32_t dx = 0; dx < op.width; ++dx) {
++      uint32_t idx = TestTexLayout::unplace(op.x + dx, op.y, op.level, op.slice);
++      if (op.map)
++        gpu[idx] = {heap_id, op.heap_tile + dx};
++      else
++        gpu[idx] = {0, 0};
++    }
++  }
++}
++
++static void
++apply_copy_ops_tex(
++    const std::vector<ShadowTile> &src_gpu, std::vector<ShadowTile> &dst_gpu, const std::vector<TileCopyOp> &ops
++) {
++  // Note: when &src_gpu == &dst_gpu, each op executes sequentially just as Metal applies copyMappings in order.
++  for (const auto &op : ops) {
++    assert(op.width >= 1);
++    std::vector<ShadowTile> tmp(op.width);
++    for (uint32_t dx = 0; dx < op.width; ++dx) {
++      uint32_t from = TestTexLayout::unplace(op.src_x + dx, op.src_y, op.src_level, op.src_slice);
++      tmp[dx] = src_gpu[from];
++    }
++    for (uint32_t dx = 0; dx < op.width; ++dx) {
++      uint32_t to = TestTexLayout::unplace(op.dst_x + dx, op.dst_y, op.dst_level, op.dst_slice);
++      dst_gpu[to] = tmp[dx];
++    }
++  }
++}
++
++static void
++test_partial_residency_and_elision() {
++  TilePageTable table;
++  assert(table.empty());
++  assert(table.is_unmapped());
++  assert(!table.first_mapped_tile().has_value());
++
++  // Unmapping already-unmapped tiles produces zero ops and needs no settle.
++  {
++    auto s = table.begin_update(TestTexLayout::kTotalTiles);
++    for (uint32_t t = 0; t < 8; ++t)
++      s.set(t, 0, 0);
++    auto r = s.finish(TestTexLayout::place);
++    assert(r.ops.empty());
++    assert(!r.any_mapped);
++    assert(!r.needs_settle);
++    assert(r.tiles_examined == 8);
++    assert(r.tiles_changed == 0);
++    assert(r.tiles_elided == 8);
++    assert(table.is_unmapped());
++    assert(!table.empty());
++  }
++
++  // Map a partial subset out-of-order (tiles 3, 1, 2, 0 -> heap 10 tiles 13, 11, 12, 10):
++  // must sort and coalesce into 1 run along x.
++  {
++    auto s = table.begin_update(TestTexLayout::kTotalTiles);
++    s.set(3, 10, 13);
++    s.set(1, 10, 11);
++    s.set(2, 10, 12);
++    s.set(0, 10, 10);
++    auto r = s.finish(TestTexLayout::place);
++    assert(r.ops.size() == 1);
++    assert(r.ops[0].map);
++    assert(r.ops[0].x == 0 && r.ops[0].y == 0 && r.ops[0].width == 4 && r.ops[0].heap_tile == 10);
++    assert(r.any_mapped);
++    assert(!r.needs_settle);
++    assert(table.resident_tiles() == 4);
++    assert(table.is_partially_resident());
++    assert(table.first_mapped_tile() == std::optional<uint32_t>(0));
++  }
++
++  // Steady-state refresh with identical mappings must elide 100% of ops.
++  {
++    auto s = table.begin_update(TestTexLayout::kTotalTiles);
++    for (uint32_t t = 0; t < 4; ++t)
++      s.set(t, 10, 10 + t);
++    auto r = s.finish(TestTexLayout::place);
++    assert(r.ops.empty());
++    assert(!r.any_mapped);
++    assert(!r.needs_settle);
++    assert(r.tiles_elided == 4);
++    assert(table.resident_tiles() == 4);
++  }
++
++  // Same heap_tile on a DIFFERENT heap_id (multi-heap / heap ABA) must NOT be elided.
++  {
++    auto s = table.begin_update(TestTexLayout::kTotalTiles);
++    s.set(1, 11, 11);
++    auto r = s.finish(TestTexLayout::place);
++    assert(r.ops.size() == 1);
++    assert(r.ops[0].map && r.ops[0].x == 1 && r.ops[0].width == 1 && r.ops[0].heap_tile == 11);
++    assert(table.resident_tiles() == 4);
++    assert(table.entry(1).heap_id == 11);
++  }
++
++  // Unmap tile 0 and map tile 5 in the same call: unmaps must be emitted BEFORE maps,
++  // so Metal settles the unmap via the trailing map and needs_settle == false.
++  {
++    auto s = table.begin_update(TestTexLayout::kTotalTiles);
++    s.set(5, 10, 20);
++    s.set(0, 0, 0);
++    auto r = s.finish(TestTexLayout::place);
++    assert(r.ops.size() == 2);
++    assert(!r.ops[0].map && r.ops[0].x == 0 && r.ops[0].y == 0);
++    assert(r.ops[1].map && r.ops[1].x == 1 && r.ops[1].y == 1 && r.ops[1].heap_tile == 20);
++    assert(!r.needs_settle);
++    assert(r.any_mapped);
++    assert(table.resident_tiles() == 4);
++    // Hint must advance past unmapped tile 0 to a still-mapped tile.
++    auto first = table.first_mapped_tile();
++    assert(first.has_value() && table.entry(*first).mapped());
++  }
++
++  // Pure unmap of remaining mapped tiles requires settle and leaves table unmapped.
++  {
++    auto s = table.begin_update(TestTexLayout::kTotalTiles);
++    for (uint32_t t = 0; t < TestTexLayout::kTotalTiles; ++t)
++      s.set(t, 0, 0);
++    auto r = s.finish(TestTexLayout::place);
++    assert(r.tiles_changed == 4);
++    assert(!r.any_mapped);
++    assert(r.needs_settle);
++    assert(table.is_unmapped());
++    assert(!table.first_mapped_tile().has_value());
++  }
++}
++
++static void
++test_overlaps_and_reuse_single_tile() {
++  TilePageTable table;
++
++  // Intra-call overlap canceling out: NULL -> mapped -> NULL = no-op.
++  {
++    auto s = table.begin_update(16);
++    s.set(2, 1, 7);
++    s.set(2, 0, 0);
++    auto r = s.finish(TestTexLayout::place);
++    assert(r.ops.empty());
++    assert(r.tiles_changed == 0);
++    assert(r.tiles_elided == 2);
++    assert(table.is_unmapped());
++  }
++
++  // Map tile 2 -> (1, 7), then in next call overwrite (1, 7) -> NULL -> (1, 7): net zero diff.
++  {
++    auto s1 = table.begin_update(16);
++    s1.set(2, 1, 7);
++    auto r1 = s1.finish(TestTexLayout::place);
++    assert(r1.ops.size() == 1);
++
++    auto s2 = table.begin_update(16);
++    s2.set(2, 0, 0);
++    s2.set(2, 1, 7);
++    auto r2 = s2.finish(TestTexLayout::place);
++    assert(r2.ops.empty());
++    assert(!r2.needs_settle);
++    assert(table.resident_tiles() == 1);
++  }
++
++  // REUSE_SINGLE_TILE: adjacent virtual tiles mapped to the SAME heap_tile must NOT coalesce!
++  {
++    auto s = table.begin_update(16);
++    s.set(4, 2, 99);
++    s.set(5, 2, 99);
++    s.set(6, 2, 99);
++    auto r = s.finish(TestTexLayout::place);
++    assert(r.ops.size() == 3);
++    for (uint32_t i = 0; i < 3; ++i) {
++      assert(r.ops[i].map);
++      assert(r.ops[i].width == 1);
++      assert(r.ops[i].heap_tile == 99);
++    }
++  }
++}
++
++static void
++test_copy_coalescing_and_overlap() {
++  // Disjoint texture copy with partial overlap of already-identical mappings.
++  TilePageTable src, dst;
++  {
++    auto s = src.begin_update(TestTexLayout::kTotalTiles);
++    for (uint32_t t = 0; t < 8; ++t)
++      s.set(t, 5, 100 + t);
++    s.finish(TestTexLayout::place);
++  }
++  {
++    auto d = dst.begin_update(TestTexLayout::kTotalTiles);
++    d.set(0, 5, 100);
++    d.set(1, 5, 101);
++    d.finish(TestTexLayout::place);
++  }
++  {
++    auto r = TilePageTable::plan_copy(
++        src, TestTexLayout::kTotalTiles, dst, TestTexLayout::kTotalTiles, 8,
++        [](uint32_t n) { return n; }, [](uint32_t n) { return n; }, TestTexLayout::place, TestTexLayout::place
++    );
++    // Tiles 0,1 unchanged; tiles 2,3 coalesce (row 0, width 2); tiles 4..7 coalesce (row 1, width 4).
++    assert(r.tiles_elided == 2);
++    assert(r.tiles_changed == 6);
++    assert(!r.any_unmapped);
++    assert(r.ops.size() == 2);
++    assert(r.ops[0].src_x == 2 && r.ops[0].src_y == 0 && r.ops[0].width == 2);
++    assert(r.ops[1].src_x == 0 && r.ops[1].src_y == 1 && r.ops[1].width == 4);
++    assert(dst.resident_tiles() == 8);
++  }
++
++  // Repeating identical CopyTileMappings must elide completely.
++  {
++    auto r = TilePageTable::plan_copy(
++        src, TestTexLayout::kTotalTiles, dst, TestTexLayout::kTotalTiles, 8,
++        [](uint32_t n) { return n; }, [](uint32_t n) { return n; }, TestTexLayout::place, TestTexLayout::place
++    );
++    assert(r.ops.empty());
++    assert(r.tiles_elided == 8);
++    assert(!r.any_unmapped);
++  }
++
++  // Self-overlapping rightward copy on the same resource: [0, 1, 2] -> [1, 2, 3].
++  {
++    TilePageTable self;
++    std::vector<ShadowTile> gpu(TestTexLayout::kTotalTiles);
++    auto s = self.begin_update(TestTexLayout::kTotalTiles);
++    s.set(0, 3, 10);
++    s.set(1, 3, 20);
++    s.set(2, 3, 30);
++    s.set(3, 3, 40);
++    auto u = s.finish(TestTexLayout::place);
++    apply_update_ops_tex(gpu, 3, u.ops);
++
++    auto c = TilePageTable::plan_copy(
++        self, TestTexLayout::kTotalTiles, self, TestTexLayout::kTotalTiles, 3,
++        [](uint32_t n) { return n; }, [](uint32_t n) { return n + 1; }, TestTexLayout::place, TestTexLayout::place
++    );
++    // Must not coalesce and must run in reverse order so tile 2->3 happens before 1->2 before 0->1.
++    assert(c.ops.size() == 3);
++    assert(c.ops[0].src_x == 2 && c.ops[0].dst_x == 3 && c.ops[0].width == 1);
++    assert(c.ops[1].src_x == 1 && c.ops[1].dst_x == 2 && c.ops[1].width == 1);
++    assert(c.ops[2].src_x == 0 && c.ops[2].dst_x == 1 && c.ops[2].width == 1);
++    apply_copy_ops_tex(gpu, gpu, c.ops);
++    assert((gpu[0] == ShadowTile{3, 10}));
++    assert((gpu[1] == ShadowTile{3, 10}));
++    assert((gpu[2] == ShadowTile{3, 20}));
++    assert((gpu[3] == ShadowTile{3, 30}));
++  }
++}
++
++static void
++test_randomized_differential_oracle() {
++  std::mt19937 rng(0x10B0700Du);
++  constexpr uint32_t kRes = 3;
++  constexpr uint32_t kN = TestTexLayout::kTotalTiles;
++
++  TilePageTable tables[kRes];
++  std::vector<ShadowTile> ref[kRes];
++  std::vector<ShadowTile> gpu[kRes];
++  for (uint32_t i = 0; i < kRes; ++i) {
++    ref[i].assign(kN, {});
++    gpu[i].assign(kN, {});
++  }
++
++  uint64_t total_elided = 0;
++  uint64_t total_ops_emitted = 0;
++
++  for (int step = 0; step < 2000; ++step) {
++    uint32_t kind = rng() % 3;
++    if (kind != 2) {
++      // UpdateTileMappings on resource `r` from a single heap `heap_id` (plus NULLs and overlaps).
++      uint32_t r = rng() % kRes;
++      uint64_t heap_id = 1 + (rng() % 4);
++      uint32_t count = 1 + (rng() % 18);
++      auto session = tables[r].begin_update(kN);
++      bool expected_unmap_transition = false;
++      bool expected_map_op = false;
++      auto before = ref[r];
++
++      for (uint32_t i = 0; i < count; ++i) {
++        uint32_t tile = rng() % kN;
++        bool unmap = (rng() % 3) == 0;
++        uint32_t htile = unmap ? 0 : (rng() % 32);
++        session.set(tile, unmap ? 0 : heap_id, htile);
++        ref[r][tile] = unmap ? ShadowTile{0, 0} : ShadowTile{heap_id, htile};
++      }
++      for (uint32_t t = 0; t < kN; ++t) {
++        if (before[t] != ref[r][t]) {
++          if (before[t].heap_id && !ref[r][t].heap_id)
++            expected_unmap_transition = true;
++          if (ref[r][t].heap_id)
++            expected_map_op = true;
++        }
++      }
++
++      auto res = session.finish(TestTexLayout::place);
++      apply_update_ops_tex(gpu[r], heap_id, res.ops);
++      total_elided += res.tiles_elided;
++      total_ops_emitted += res.ops.size();
++
++      assert(gpu[r] == ref[r]);
++      assert(res.any_mapped == expected_map_op);
++      assert(res.needs_settle == (expected_unmap_transition && !expected_map_op));
++    } else {
++      // CopyTileMappings between src and dst (including self-overlaps).
++      uint32_t s = rng() % kRes;
++      uint32_t d = rng() % kRes;
++      uint32_t len = 1 + (rng() % 12);
++      uint32_t src_start = rng() % (kN - len + 1);
++      uint32_t dst_start = rng() % (kN - len + 1);
++
++      auto snap = ref[s];
++      bool expected_unmap = false;
++      for (uint32_t n = 0; n < len; ++n) {
++        if (ref[d][dst_start + n].heap_id && !snap[src_start + n].heap_id)
++          expected_unmap = true;
++        ref[d][dst_start + n] = snap[src_start + n];
++      }
++
++      auto res = TilePageTable::plan_copy(
++          tables[s], kN, tables[d], kN, len, [&](uint32_t n) { return src_start + n; },
++          [&](uint32_t n) { return dst_start + n; }, TestTexLayout::place, TestTexLayout::place
++      );
++      apply_copy_ops_tex(gpu[s], gpu[d], res.ops);
++      total_elided += res.tiles_elided;
++      total_ops_emitted += res.ops.size();
++
++      assert(gpu[d] == ref[d]);
++      assert(res.any_unmapped == expected_unmap);
++    }
++
++    // Verify resident count and first_mapped_tile invariant on every resource after every step.
++    for (uint32_t r = 0; r < kRes; ++r) {
++      uint32_t expected_resident = 0;
++      for (const auto &e : ref[r])
++        if (e.heap_id)
++          expected_resident++;
++      assert(tables[r].resident_tiles() == expected_resident);
++      auto first = tables[r].first_mapped_tile();
++      assert(first.has_value() == (expected_resident > 0));
++      if (first.has_value())
++        assert(ref[r][*first].heap_id != 0);
++    }
++  }
++
++  std::printf("host_tile_table: 2000 randomized rounds passed (elided=%llu, ops=%llu)\n",
++              static_cast<unsigned long long>(total_elided),
++              static_cast<unsigned long long>(total_ops_emitted));
++}
++
++} // namespace
++
++int
++main() {
++  test_partial_residency_and_elision();
++  test_overlaps_and_reuse_single_tile();
++  test_copy_coalescing_and_overlap();
++  test_randomized_differential_oracle();
++  std::printf("host_tile_table: ALL PASSED\n");
++  return 0;
++}
