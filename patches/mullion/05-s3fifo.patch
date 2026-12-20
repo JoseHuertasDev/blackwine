@@ -1,0 +1,1850 @@
+diff --git a/src/d3d11/d3d11_context_impl.cpp b/src/d3d11/d3d11_context_impl.cpp
+index f77d472..cce5c0d 100644
+--- a/src/d3d11/d3d11_context_impl.cpp
++++ b/src/d3d11/d3d11_context_impl.cpp
+@@ -5189,22 +5189,22 @@ public:
+   }
+ 
+   // the pipelines the context took last, by their description's hash, in front of the device's cache: a draw that
+-  // changes shaders or states among a few finds its pipeline without the cache's lock and table. the device keeps
+-  // every pipeline it makes, and its description, for as long as it lives
++  // changes shaders or states among a few finds its pipeline without the cache's lock and table. each slot retains
++  // a shared_ptr so the pipeline and its description stay live even if evicted from the device's bounded S3-FIFO cache
+   struct RecentPipeline {
+     size_t hash = 0;
+-    MTLCompiledGraphicsPipeline *pipeline = nullptr;
++    std::shared_ptr<MTLCompiledGraphicsPipeline> pipeline;
+   };
+   std::array<RecentPipeline, 64> recent_pipelines_{};
+ 
+-  MTLCompiledGraphicsPipeline *
++  std::shared_ptr<MTLCompiledGraphicsPipeline>
+   RecentGraphicsPipeline(MTL_GRAPHICS_PIPELINE_DESC &desc) {
+     size_t hash = std::hash<MTL_GRAPHICS_PIPELINE_DESC>{}(desc);
+     auto &recent = recent_pipelines_[hash % recent_pipelines_.size()];
+     if (recent.pipeline && recent.hash == hash &&
+         std::equal_to<MTL_GRAPHICS_PIPELINE_DESC>{}(*recent.pipeline->description, desc))
+       return recent.pipeline;
+-    MTLCompiledGraphicsPipeline *pipeline;
++    std::shared_ptr<MTLCompiledGraphicsPipeline> pipeline;
+     device->CreateGraphicsPipeline(&desc, &pipeline);
+     recent = {hash, pipeline};
+     return pipeline;
+@@ -5229,7 +5229,7 @@ public:
+       return DrawCallStatus::Invalid;
+     }
+ 
+-    MTLCompiledTessellationMeshPipeline *pipeline;
++    std::shared_ptr<MTLCompiledTessellationMeshPipeline> pipeline;
+ 
+     MTL_GRAPHICS_PIPELINE_DESC pipelineDesc;
+     InitializeGraphicsPipelineDesc<IndexedDraw>(pipelineDesc);
+@@ -5289,7 +5289,7 @@ public:
+       return DrawCallStatus::Invalid;
+     }
+ 
+-    MTLCompiledGeometryPipeline *pipeline;
++    std::shared_ptr<MTLCompiledGeometryPipeline> pipeline;
+ 
+     MTL_GRAPHICS_PIPELINE_DESC pipelineDesc;
+     InitializeGraphicsPipelineDesc<IndexedDraw>(pipelineDesc);
+@@ -5361,7 +5361,7 @@ public:
+     MTL_GRAPHICS_PIPELINE_DESC pipelineDesc;
+     InitializeGraphicsPipelineDesc<IndexedDraw>(pipelineDesc);
+ 
+-    MTLCompiledGraphicsPipeline *pipeline = RecentGraphicsPipeline(pipelineDesc);
++    std::shared_ptr<MTLCompiledGraphicsPipeline> pipeline = RecentGraphicsPipeline(pipelineDesc);
+     EmitST([pso = std::move(pipeline)](ArgumentEncodingContext &enc) {
+       if (enc.pipelineStatisticsActive())
+         enc.currentRenderEncoder()->statistics_separate_rasterization = false;
+@@ -5672,7 +5672,7 @@ public:
+       ERR("Shader not found?");
+       return false;
+     }
+-    MTLCompiledComputePipeline *pipeline;
++    std::shared_ptr<MTLCompiledComputePipeline> pipeline;
+     MTL_COMPUTE_PIPELINE_DESC desc{CS};
+     device->CreateComputePipeline(&desc, &pipeline);
+ 
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index f35a0a6..01d06cc 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -1388,28 +1388,28 @@ public:
+ 
+   HRESULT
+   CreateGraphicsPipeline(MTL_GRAPHICS_PIPELINE_DESC *pDesc,
+-                         MTLCompiledGraphicsPipeline **ppPipeline) override {
++                         std::shared_ptr<MTLCompiledGraphicsPipeline> *ppPipeline) override {
+     pipeline_cache_->GetGraphicsPipeline(pDesc, ppPipeline);
+     return S_OK;
+   };
+ 
+   HRESULT
+   CreateComputePipeline(MTL_COMPUTE_PIPELINE_DESC *pDesc,
+-                        MTLCompiledComputePipeline **ppPipeline) override {
++                        std::shared_ptr<MTLCompiledComputePipeline> *ppPipeline) override {
+     pipeline_cache_->GetComputePipeline(pDesc, ppPipeline);
+     return S_OK;
+   };
+ 
+   virtual HRESULT
+   CreateGeometryPipeline(MTL_GRAPHICS_PIPELINE_DESC *pDesc,
+-                         MTLCompiledGeometryPipeline **ppPipeline) override {
++                         std::shared_ptr<MTLCompiledGeometryPipeline> *ppPipeline) override {
+     pipeline_cache_->GetGeometryPipeline(pDesc, ppPipeline);
+     return S_OK;
+   };
+ 
+   HRESULT
+   CreateTessellationMeshPipeline(MTL_GRAPHICS_PIPELINE_DESC *pDesc,
+-                         MTLCompiledTessellationMeshPipeline **ppPipeline) override {
++                                 std::shared_ptr<MTLCompiledTessellationMeshPipeline> *ppPipeline) override {
+     pipeline_cache_->GetTessellationPipeline(pDesc, ppPipeline);
+     return S_OK;
+   };
+diff --git a/src/d3d11/d3d11_device.hpp b/src/d3d11/d3d11_device.hpp
+index ebbfde1..be4888c 100644
+--- a/src/d3d11/d3d11_device.hpp
++++ b/src/d3d11/d3d11_device.hpp
+@@ -10,6 +10,7 @@
+ #include "mullion_texture.hpp"
+ #include "thread.hpp"
+ #include <atomic>
++#include <memory>
+ #include <utility>
+ #include <vector>
+ 
+@@ -84,20 +85,16 @@ public:
+   virtual WMT::Device STDMETHODCALLTYPE GetMTLDevice() = 0;
+ 
+   virtual HRESULT CreateGraphicsPipeline(MTL_GRAPHICS_PIPELINE_DESC * pDesc,
+-                                         MTLCompiledGraphicsPipeline *
+-                                             *ppPipeline) = 0;
++                                         std::shared_ptr<MTLCompiledGraphicsPipeline> *ppPipeline) = 0;
+ 
+   virtual HRESULT CreateComputePipeline(MTL_COMPUTE_PIPELINE_DESC * pDesc,
+-                                        MTLCompiledComputePipeline *
+-                                            *ppPipeline) = 0;
++                                        std::shared_ptr<MTLCompiledComputePipeline> *ppPipeline) = 0;
+ 
+   virtual HRESULT CreateGeometryPipeline(MTL_GRAPHICS_PIPELINE_DESC * pDesc,
+-                                             MTLCompiledGeometryPipeline *
+-                                                 *ppPipeline) = 0;
++                                         std::shared_ptr<MTLCompiledGeometryPipeline> *ppPipeline) = 0;
+ 
+   virtual HRESULT CreateTessellationMeshPipeline(MTL_GRAPHICS_PIPELINE_DESC * pDesc,
+-                                             MTLCompiledTessellationMeshPipeline *
+-                                                 *ppPipeline) = 0;
++                                                 std::shared_ptr<MTLCompiledTessellationMeshPipeline> *ppPipeline) = 0;
+ 
+   virtual bool IsTraced() = 0;
+ 
+diff --git a/src/d3d11/d3d11_pipeline.cpp b/src/d3d11/d3d11_pipeline.cpp
+index aa5deaa..31ad713 100644
+--- a/src/d3d11/d3d11_pipeline.cpp
++++ b/src/d3d11/d3d11_pipeline.cpp
+@@ -25,7 +25,7 @@ public:
+     if (statistics && description->PixelShader && !description->PipelineStatistics) {
+       auto desc = *description;
+       desc.PipelineStatistics = true;
+-      MTLCompiledGraphicsPipeline *pipeline;
++      std::shared_ptr<MTLCompiledGraphicsPipeline> pipeline;
+       device_->CreateGraphicsPipeline(&desc, &pipeline);
+       return pipeline->GetPipeline(pPipeline);
+     }
+@@ -40,10 +40,10 @@ public:
+     WMT::Reference<WMT::Error> err;
+     MTL_COMPILED_SHADER vs, ps;
+     if (!VertexShader->GetShader(&vs)) {
+-      return VertexShader;
++      return VertexShader.get();
+     }
+     if (targets.PixelShader && !targets.PixelShader->GetShader(&ps)) {
+-      return targets.PixelShader;
++      return targets.PixelShader.get();
+     }
+ 
+     WMTRenderPipelineInfo info;
+@@ -78,7 +78,7 @@ private:
+   PipelineTargets targets;
+   WMTPrimitiveTopologyClass topology_class;
+   MTLD3D11Device *device_;
+-  CompiledShader *VertexShader;
++  std::shared_ptr<CompiledShader> VertexShader;
+   WMT::Reference<WMT::RenderPipelineState> state_;
+   bool RasterizationEnabled;
+ };
+@@ -114,7 +114,7 @@ public:
+     WMT::Reference<WMT::Error> err;
+     MTL_COMPILED_SHADER cs;
+     if (!ComputeShader->GetShader(&cs)) {
+-      return ComputeShader;
++      return ComputeShader.get();
+     }
+ 
+     WMTComputePipelineInfo info;
+@@ -138,7 +138,7 @@ public:
+ 
+ private:
+   MTLD3D11Device *device_;
+-  CompiledShader *ComputeShader;
++  std::shared_ptr<CompiledShader> ComputeShader;
+   WMT::Reference<WMT::ComputePipelineState> state_;
+   bool tgsize_is_multiple_of_sgwidth;
+ };
+diff --git a/src/d3d11/d3d11_pipeline.hpp b/src/d3d11/d3d11_pipeline.hpp
+index 0554b8d..9ec8a43 100644
+--- a/src/d3d11/d3d11_pipeline.hpp
++++ b/src/d3d11/d3d11_pipeline.hpp
+@@ -166,7 +166,8 @@ public:
+   /**
+   NOTE: the current thread is blocked if it's not ready
+    */
+-  const MTL_GRAPHICS_PIPELINE_DESC *description;
++  MTL_GRAPHICS_PIPELINE_DESC description_storage{};
++  const MTL_GRAPHICS_PIPELINE_DESC *description = &description_storage;
+   virtual void GetPipeline(MTL_COMPILED_GRAPHICS_PIPELINE *pGraphicsPipeline, bool statistics = false) = 0;
+ };
+ 
+@@ -177,13 +178,15 @@ public:
+ 
+ class MTLCompiledGeometryPipeline : public ThreadpoolWork {
+ public:
+-  const MTL_GRAPHICS_PIPELINE_DESC *description;
++  MTL_GRAPHICS_PIPELINE_DESC description_storage{};
++  const MTL_GRAPHICS_PIPELINE_DESC *description = &description_storage;
+   virtual void GetPipeline(MTL_COMPILED_GRAPHICS_PIPELINE *pGeometryPipeline, bool statistics = false) = 0;
+ };
+ 
+ class MTLCompiledTessellationMeshPipeline : public ThreadpoolWork {
+ public:
+-  const MTL_GRAPHICS_PIPELINE_DESC *description;
++  MTL_GRAPHICS_PIPELINE_DESC description_storage{};
++  const MTL_GRAPHICS_PIPELINE_DESC *description = &description_storage;
+   virtual void GetPipeline(MTL_COMPILED_TESSELLATION_MESH_PIPELINE *pTessellationPipeline, bool statistics = false) = 0;
+ };
+ 
+@@ -198,7 +201,7 @@ struct PipelineTargets {
+   UINT sample_count;
+   // explicit shader coverage disables alpha to coverage (D3D11.3 17.18)
+   bool coverage_output;
+-  CompiledShader *PixelShader = nullptr;
++  std::shared_ptr<CompiledShader> PixelShader;
+   UINT ps_valid_render_targets = 0;
+ 
+   template <typename Adjust = void (*)(ShaderVariantPixel &)>
+diff --git a/src/d3d11/d3d11_pipeline_cache.cpp b/src/d3d11/d3d11_pipeline_cache.cpp
+index f2b0838..7ce0d21 100644
+--- a/src/d3d11/d3d11_pipeline_cache.cpp
++++ b/src/d3d11/d3d11_pipeline_cache.cpp
+@@ -11,8 +11,11 @@
+ #include "log/log.hpp"
+ #include "sha1/sha1_util.hpp"
+ #include "thread.hpp"
++#include "util_env.hpp"
+ #include "util_md5.hpp"
++#include "util_s3fifo.hpp"
+ #include "../d3d10/d3d10_shader.hpp"
++#include <cstdlib>
+ #include <optional>
+ #include "../d3d10/d3d10_input_layout.hpp"
+ #include <cstring>
+@@ -53,6 +56,29 @@ template <> struct task_trait<ThreadpoolWork *> {
+ };
+ 
+ class PipelineCache : public MTLD3D11PipelineCacheBase {
++  static size_t
++  EnvLimit(const char *name, size_t fallback, size_t min_value = 16) {
++    auto raw = env::getEnvVar(name);
++    if (raw.empty())
++      return fallback;
++    char *end = nullptr;
++    unsigned long long parsed = std::strtoull(raw.c_str(), &end, 10);
++    if (!end || *end != '\0' || parsed < min_value)
++      return fallback;
++    return static_cast<size_t>(parsed);
++  }
++
++  template <typename T>
++  static bool
++  CanEvictTask(const std::shared_ptr<T> &entry) {
++    return entry && entry->GetIsDone() && entry.use_count() == 1;
++  }
++
++  static constexpr size_t kDefaultShaderVariants = 128;
++  static constexpr size_t kDefaultGraphicsPipelines = 2048;
++  static constexpr size_t kDefaultGeometryPipelines = 512;
++  static constexpr size_t kDefaultTessellationPipelines = 512;
++  static constexpr size_t kDefaultComputePipelines = 1024;
+ 
+   class CachedSM50Shader final : public Shader {
+     PipelineCache *cache;
+@@ -63,7 +89,7 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+     mullion::mutex shader_mutex;
+     Sha1Digest sha1_;
+     ShaderReflection info_;
+-    std::unordered_map<ShaderVariant, std::unique_ptr<CompiledShader>> variants;
++    S3FifoCache<ShaderVariant, std::shared_ptr<CompiledShader>> variants;
+     // a pipeline asks for variants where it is made, and again where it is built
+     mullion::mutex variants_mutex;
+ 
+@@ -71,7 +97,12 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+     // `shader_transferred`: its state, or null with the `bytecode` it is made of when first needed
+     CachedSM50Shader(PipelineCache *cache, sm50_shader_t shader_transferred, std::string_view bytecode,
+                      const Sha1Digest &hash, ShaderReflection &&info)
+-        : cache(cache), shader(shader_transferred), bytecode_(bytecode), sha1_(hash), info_(std::move(info)) {}
++        : cache(cache), shader(shader_transferred), bytecode_(bytecode), sha1_(hash), info_(std::move(info)),
++          variants(
++              EnvLimit("MULLION_S3FIFO_D3D11_VARIANTS", kDefaultShaderVariants, 8),
++              0,
++              &PipelineCache::CanEvictTask<CompiledShader>
++          ) {}
+ 
+     ~CachedSM50Shader() {
+       if (shader) {
+@@ -104,18 +135,19 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+     virtual MTL_SM50_SHADER_ARGUMENT *arguments_info() {
+       return info_.arguments.data() + info_.reflection.NumConstantBuffers;
+     };
+-    virtual CompiledShader *get_shader(ShaderVariant variant) {
++    virtual std::shared_ptr<CompiledShader> get_shader(ShaderVariant variant) {
+       std::lock_guard<mullion::mutex> lock(variants_mutex);
+-      auto c = variants.insert({variant, nullptr});
+-      if (c.second) {
+-        c.first->second = std::visit(
+-            [=, this](auto var) {
+-              return CreateVariantShader(cache->device, this, var);
+-            },
+-            variant);
+-        cache->scheduler_.submit(c.first->second.get());
+-      }
+-      return c.first->second.get();
++      if (auto *found = variants.find(variant))
++        return *found;
++      std::shared_ptr<CompiledShader> created = std::visit(
++          [=, this](auto var) -> std::shared_ptr<CompiledShader> {
++            return CreateVariantShader(cache->device, this, var);
++          },
++          variant);
++      auto [stored, inserted] = variants.insert(variant, created);
++      if (inserted)
++        cache->scheduler_.submit(created.get());
++      return stored ? *stored : created;
+     }
+     virtual const Sha1Digest &sha1() { return sha1_; };
+ 
+@@ -196,16 +228,16 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+   std::unordered_map<Sha1Digest, std::unique_ptr<CachedSM50Shader>> shaders_;
+   mullion::shared_mutex mutex_shares;
+ 
+-  std::unordered_map<MTL_GRAPHICS_PIPELINE_DESC, std::unique_ptr<MTLCompiledGraphicsPipeline>> pipelines_;
++  S3FifoCache<MTL_GRAPHICS_PIPELINE_DESC, std::shared_ptr<MTLCompiledGraphicsPipeline>> pipelines_;
+   mullion::mutex mutex_;
+ 
+-  std::unordered_map<MTL_GRAPHICS_PIPELINE_DESC, std::unique_ptr<MTLCompiledGeometryPipeline>> pipelines_gs_;
++  S3FifoCache<MTL_GRAPHICS_PIPELINE_DESC, std::shared_ptr<MTLCompiledGeometryPipeline>> pipelines_gs_;
+   mullion::mutex mutex_gs_;
+ 
+-  std::unordered_map<MTL_GRAPHICS_PIPELINE_DESC, std::unique_ptr<MTLCompiledTessellationMeshPipeline>> pipelines_ts_;
++  S3FifoCache<MTL_GRAPHICS_PIPELINE_DESC, std::shared_ptr<MTLCompiledTessellationMeshPipeline>> pipelines_ts_;
+   mullion::mutex mutex_ts_;
+ 
+-  std::unordered_map<ManagedShader, std::unique_ptr<MTLCompiledComputePipeline>> pipelines_cs_;
++  S3FifoCache<ManagedShader, std::shared_ptr<MTLCompiledComputePipeline>> pipelines_cs_;
+   mullion::mutex mutex_cs_;
+ 
+   task_scheduler<ThreadpoolWork *> scheduler_;
+@@ -308,7 +340,7 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+     // a compute pipeline depends only on its shader, so queue its compile now (usually on a loading screen) instead
+     // of at the first dispatch; the dispatch still waits for it, nothing is skipped
+     if constexpr (std::is_same_v<Interface, ID3D11ComputeShader>) {
+-      MTLCompiledComputePipeline *pipeline;
++      std::shared_ptr<MTLCompiledComputePipeline> pipeline;
+       MTL_COMPUTE_PIPELINE_DESC desc{managed_shader};
+       GetComputePipeline(&desc, &pipeline);
+     }
+@@ -422,42 +454,44 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
+     return blend_states.CreateStateObject(pBlendDesc, ppBlendState);
+   }
+ 
+-  // the pipeline of `key`, made and queued for compile on its first ask. a graphics pipeline's description points at
+-  // the map's key, which outlives the caller's
++  // the pipeline of `key`, made and queued for compile on its first ask. each pipeline owns its description copy so
++  // references in flight stay valid even after cache eviction, and in-use or compiling entries stay pinned in S3-FIFO
+   template <typename Key, typename Pipeline, typename Make>
+-  Pipeline *
+-  GetOrMake(std::unordered_map<Key, std::unique_ptr<Pipeline>> &pipelines, mullion::mutex &mutex, const Key &key,
+-            Make make) {
++  std::shared_ptr<Pipeline>
++  GetOrMake(S3FifoCache<Key, std::shared_ptr<Pipeline>> &pipelines, mullion::mutex &mutex, const Key &key, Make make) {
+     std::lock_guard lock(mutex);
+-    auto it = pipelines.try_emplace(key, nullptr).first;
+-    if (!it->second) {
+-      it->second = make();
+-      if constexpr (requires { it->second->description; })
+-        it->second->description = &it->first;
+-      scheduler_.submit(it->second.get());
++    if (auto *found = pipelines.find(key))
++      return *found;
++    std::shared_ptr<Pipeline> created = make();
++    if constexpr (requires { created->description_storage; }) {
++      created->description_storage = key;
++      created->description = &created->description_storage;
+     }
+-    return it->second.get();
++    auto [stored, inserted] = pipelines.insert(key, created);
++    if (inserted)
++      scheduler_.submit(created.get());
++    return stored ? *stored : created;
+   }
+ 
+   void GetGraphicsPipeline(MTL_GRAPHICS_PIPELINE_DESC *pDesc,
+-                           MTLCompiledGraphicsPipeline **ppPipeline) override {
++                           std::shared_ptr<MTLCompiledGraphicsPipeline> *ppPipeline) override {
+     *ppPipeline = GetOrMake(pipelines_, mutex_, *pDesc, [&] { return CreateGraphicsPipeline(device, pDesc); });
+   }
+ 
+   void GetGeometryPipeline(
+       MTL_GRAPHICS_PIPELINE_DESC *pDesc,
+-      MTLCompiledGeometryPipeline **ppPipeline) override {
++      std::shared_ptr<MTLCompiledGeometryPipeline> *ppPipeline) override {
+     *ppPipeline = GetOrMake(pipelines_gs_, mutex_gs_, *pDesc, [&] { return CreateGeometryPipeline(device, pDesc); });
+   }
+ 
+   void GetTessellationPipeline(MTL_GRAPHICS_PIPELINE_DESC *pDesc,
+-                                   MTLCompiledTessellationMeshPipeline **ppPipeline) override {
++                               std::shared_ptr<MTLCompiledTessellationMeshPipeline> *ppPipeline) override {
+     *ppPipeline =
+         GetOrMake(pipelines_ts_, mutex_ts_, *pDesc, [&] { return CreateTessellationMeshPipeline(device, pDesc); });
+   }
+ 
+   void GetComputePipeline(MTL_COMPUTE_PIPELINE_DESC *pDesc,
+-                                  MTLCompiledComputePipeline **ppPipeline) override {
++                          std::shared_ptr<MTLCompiledComputePipeline> *ppPipeline) override {
+     *ppPipeline = GetOrMake(pipelines_cs_, mutex_cs_, pDesc->ComputeShader,
+                             [&] { return CreateComputePipeline(device, pDesc->ComputeShader); });
+   }
+@@ -467,7 +501,27 @@ public:
+       scache_(ShaderCache::getInstance(pDevice->GetMullionDevice().metalVersion())),
+       device(pDevice),
+       blend_states(pDevice),
+-      so_layouts(pDevice) {};
++      so_layouts(pDevice),
++      pipelines_(
++          EnvLimit("MULLION_S3FIFO_D3D11_PIPELINES", kDefaultGraphicsPipelines),
++          0,
++          &PipelineCache::CanEvictTask<MTLCompiledGraphicsPipeline>
++      ),
++      pipelines_gs_(
++          EnvLimit("MULLION_S3FIFO_D3D11_GS_PIPELINES", kDefaultGeometryPipelines),
++          0,
++          &PipelineCache::CanEvictTask<MTLCompiledGeometryPipeline>
++      ),
++      pipelines_ts_(
++          EnvLimit("MULLION_S3FIFO_D3D11_TS_PIPELINES", kDefaultTessellationPipelines),
++          0,
++          &PipelineCache::CanEvictTask<MTLCompiledTessellationMeshPipeline>
++      ),
++      pipelines_cs_(
++          EnvLimit("MULLION_S3FIFO_D3D11_CS_PIPELINES", kDefaultComputePipelines),
++          0,
++          &PipelineCache::CanEvictTask<MTLCompiledComputePipeline>
++      ) {};
+ };
+ 
+ std::unique_ptr<MTLD3D11PipelineCacheBase>
+diff --git a/src/d3d11/d3d11_pipeline_cache.hpp b/src/d3d11/d3d11_pipeline_cache.hpp
+index 1bdf5d8..74efb94 100644
+--- a/src/d3d11/d3d11_pipeline_cache.hpp
++++ b/src/d3d11/d3d11_pipeline_cache.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ #include "d3d11_input_layout.hpp"
+ #include "d3d11_state_object.hpp"
++#include <memory>
+ 
+ namespace mullion {
+ 
+@@ -24,11 +25,11 @@ public:
+   ) = 0;
+   virtual HRESULT AddBlendState(const D3D11_BLEND_DESC1 *pBlendDesc, IMTLD3D11BlendState **ppBlendState) = 0;
+   virtual void
+-  GetGraphicsPipeline(MTL_GRAPHICS_PIPELINE_DESC *pPipelineDesc, MTLCompiledGraphicsPipeline **ppPipeline) = 0;
+-  virtual void GetGeometryPipeline(MTL_GRAPHICS_PIPELINE_DESC *pDesc, MTLCompiledGeometryPipeline **ppPipeline) = 0;
++  GetGraphicsPipeline(MTL_GRAPHICS_PIPELINE_DESC *pPipelineDesc, std::shared_ptr<MTLCompiledGraphicsPipeline> *ppPipeline) = 0;
++  virtual void GetGeometryPipeline(MTL_GRAPHICS_PIPELINE_DESC *pDesc, std::shared_ptr<MTLCompiledGeometryPipeline> *ppPipeline) = 0;
+   virtual void
+-  GetTessellationPipeline(MTL_GRAPHICS_PIPELINE_DESC *pDesc, MTLCompiledTessellationMeshPipeline **ppPipeline) = 0;
+-  virtual void GetComputePipeline(MTL_COMPUTE_PIPELINE_DESC *pDesc, MTLCompiledComputePipeline **ppPipeline) = 0;
++  GetTessellationPipeline(MTL_GRAPHICS_PIPELINE_DESC *pDesc, std::shared_ptr<MTLCompiledTessellationMeshPipeline> *ppPipeline) = 0;
++  virtual void GetComputePipeline(MTL_COMPUTE_PIPELINE_DESC *pDesc, std::shared_ptr<MTLCompiledComputePipeline> *ppPipeline) = 0;
+ };
+ 
+ std::unique_ptr<MTLD3D11PipelineCacheBase>
+diff --git a/src/d3d11/d3d11_pipeline_gs.cpp b/src/d3d11/d3d11_pipeline_gs.cpp
+index 8291596..7ee652a 100644
+--- a/src/d3d11/d3d11_pipeline_gs.cpp
++++ b/src/d3d11/d3d11_pipeline_gs.cpp
+@@ -101,7 +101,7 @@ public:
+     if (statistics && (description->PixelShader || description->GeometryShader) && !description->PipelineStatistics) {
+       auto desc = *description;
+       desc.PipelineStatistics = true;
+-      MTLCompiledGeometryPipeline *pipeline;
++      std::shared_ptr<MTLCompiledGeometryPipeline> pipeline;
+       device_->CreateGeometryPipeline(&desc, &pipeline);
+       return pipeline->GetPipeline(pPipeline);
+     }
+@@ -116,14 +116,14 @@ public:
+ 
+     for (int counting = 0; counting < 2 && VertexShader[counting]; counting++) {
+       if (!VertexShader[counting]->GetShader(&vs[counting])) {
+-        return VertexShader[counting];
++        return VertexShader[counting].get();
+       }
+       if (!vs[counting].Function) {
+         ERR("Failed to create mesh PSO: Invalid vertex shader.");
+         return this;
+       }
+       if (!GeometryShader[counting]->GetShader(&gs[counting])) {
+-        return GeometryShader[counting];
++        return GeometryShader[counting].get();
+       }
+       if (!gs[counting].Function) {
+         ERR("Failed to create mesh PSO: Invalid geometry shader.");
+@@ -132,7 +132,7 @@ public:
+     }
+     if (targets.PixelShader) {
+       if (!targets.PixelShader->GetShader(&ps)) {
+-        return targets.PixelShader;
++        return targets.PixelShader.get();
+       }
+       if (!ps.Function) {
+         ERR("Failed to create mesh PSO: Invalid pixel shader.");
+@@ -187,8 +187,8 @@ private:
+   uint32_t MeshInstances;
+   uint32_t MeshInvocations;
+ 
+-  CompiledShader *VertexShader[2] = {};
+-  CompiledShader *GeometryShader[2] = {};
++  std::shared_ptr<CompiledShader> VertexShader[2];
++  std::shared_ptr<CompiledShader> GeometryShader[2];
+ };
+ 
+ std::unique_ptr<MTLCompiledGeometryPipeline>
+diff --git a/src/d3d11/d3d11_pipeline_ts.cpp b/src/d3d11/d3d11_pipeline_ts.cpp
+index 1a9095b..36401f6 100644
+--- a/src/d3d11/d3d11_pipeline_ts.cpp
++++ b/src/d3d11/d3d11_pipeline_ts.cpp
+@@ -92,7 +92,7 @@ public:
+     if (statistics && description->PixelShader && !description->PipelineStatistics) {
+       auto desc = *description;
+       desc.PipelineStatistics = true;
+-      MTLCompiledTessellationMeshPipeline *pipeline;
++      std::shared_ptr<MTLCompiledTessellationMeshPipeline> pipeline;
+       device_->CreateTessellationMeshPipeline(&desc, &pipeline);
+       return pipeline->GetPipeline(pPipeline);
+     }
+@@ -108,14 +108,14 @@ public:
+ 
+     for (int counting = 0; counting < 2 && VertexHullShader[counting]; counting++) {
+       if (!VertexHullShader[counting]->GetShader(&vhs[counting])) {
+-        return VertexHullShader[counting];
++        return VertexHullShader[counting].get();
+       }
+       if (!vhs[counting].Function) {
+         ERR("Failed to create tess-mesh PSO: Invalid vertex-hull shader.");
+         return this;
+       }
+       if (!DomainShader[counting]->GetShader(&ds[counting])) {
+-        return DomainShader[counting];
++        return DomainShader[counting].get();
+       }
+       if (!ds[counting].Function) {
+         ERR("Failed to create tess-mesh PSO: Invalid domain shader.");
+@@ -124,7 +124,7 @@ public:
+     }
+     if (targets.PixelShader) {
+       if (!targets.PixelShader->GetShader(&ps)) {
+-        return targets.PixelShader;
++        return targets.PixelShader.get();
+       }
+       if (!ps.Function) {
+         ERR("Failed to create mesh PSO: Invalid pixel shader.");
+@@ -200,8 +200,8 @@ private:
+   uint32_t max_mesh_threadgroups;
+   uint32_t parts;
+   // the pipeline's, and with stream output [1] its counting pass's
+-  CompiledShader *VertexHullShader[2] = {};
+-  CompiledShader *DomainShader[2] = {};
++  std::shared_ptr<CompiledShader> VertexHullShader[2];
++  std::shared_ptr<CompiledShader> DomainShader[2];
+ };
+ 
+ std::unique_ptr<MTLCompiledTessellationMeshPipeline>
+diff --git a/src/d3d11/d3d11_shader.hpp b/src/d3d11/d3d11_shader.hpp
+index c26afc9..994bac2 100644
+--- a/src/d3d11/d3d11_shader.hpp
++++ b/src/d3d11/d3d11_shader.hpp
+@@ -11,6 +11,7 @@
+ #include "mullion_qos.hpp"
+ #include "mullion_shader_cache.hpp"
+ #include "util_cpu_fence.hpp"
++#include <memory>
+ #include <variant>
+ 
+ struct MTL_COMPILED_SHADER {
+@@ -272,8 +273,8 @@ public:
+   virtual MTL_SHADER_REFLECTION &reflection() = 0;
+   virtual MTL_SM50_SHADER_ARGUMENT *constant_buffers_info() = 0;
+   virtual MTL_SM50_SHADER_ARGUMENT *arguments_info() = 0;
+-  virtual CompiledShader *get_shader(ShaderVariant variant) = 0;
+-  CompiledShader *
++  virtual std::shared_ptr<CompiledShader> get_shader(ShaderVariant variant) = 0;
++  std::shared_ptr<CompiledShader>
+   get_pixel_shader(ShaderVariantPixel variant, std::span<const WMTPixelFormat> formats, IMTLD3D11BlendState *blend,
+                    bool minmax_filtering) {
+     // UNORM correction is emitted only for declared pixel-shader outputs.
+diff --git a/src/d3d12/d3d12.cpp b/src/d3d12/d3d12.cpp
+index eb10404..5085c19 100644
+--- a/src/d3d12/d3d12.cpp
++++ b/src/d3d12/d3d12.cpp
+@@ -24,16 +24,18 @@
+ #include "dxgi_interfaces.h"
+ #include "dxcore_interface.h"
+ #include "log/log.hpp"
++#include "util_env.hpp"
++#include "util_hash.hpp"
+ #include "util_md5.hpp"
++#include "util_s3fifo.hpp"
+ #include "DXBCParser/BlobContainer.h"
+ #include "util_string.hpp"
+ #include <algorithm>
+ #include <atomic>
++#include <cstdlib>
+ #include <cstring>
+-#include <map>
+ #include <memory>
+ #include <optional>
+-#include <unordered_map>
+ 
+ // ID3D12SDKConfiguration (d3d12.idl), which include/native/directx/d3d12.h only forward-declares (mingw's d3d12.h,
+ // which some targets build with, defines it). "Sets the SDK version and the path to the Direct3D 12 runtime"
+@@ -171,8 +173,41 @@ ExperimentalShaderModelsEnabled() {
+ // checks the hash (Direct3D refuses a container whose bytes it does not match). a hash of one byte value 0, 1 or 2 is
+ // none (md5::checkDxbcHash) and tells containers apart by nothing, so theirs are hashed each time
+ using OwnHash = std::pair<decltype(md5::Digest::data), size_t>;
++
++struct OwnHashHasher {
++  size_t
++  operator()(const OwnHash &key) const noexcept {
++    HashState state;
++    uint64_t lo = 0, hi = 0;
++    std::memcpy(&lo, key.first.data(), sizeof(lo));
++    std::memcpy(&hi, key.first.data() + sizeof(lo), sizeof(hi));
++    state.add(lo);
++    state.add(hi);
++    state.add(key.second);
++    return state;
++  }
++};
++
++static size_t
++ParseS3FifoEnv(const char *name, size_t fallback, size_t min_value = 16) {
++  auto raw = env::getEnvVar(name);
++  if (raw.empty())
++    return fallback;
++  char *end = nullptr;
++  unsigned long long parsed = std::strtoull(raw.c_str(), &end, 10);
++  if (!end || *end != '\0' || parsed < min_value)
++    return fallback;
++  return static_cast<size_t>(parsed);
++}
++
+ static mullion::shared_mutex known_lock;
+-static std::map<OwnHash, Sha1Digest> known;
++static S3FifoCache<OwnHash, Sha1Digest, OwnHashHasher> &
++KnownDigests() {
++  static S3FifoCache<OwnHash, Sha1Digest, OwnHashHasher> cache(
++      ParseS3FifoEnv("MULLION_S3FIFO_KNOWN_SHADERS", 16384)
++  );
++  return cache;
++}
+ 
+ static std::optional<OwnHash>
+ Own(const void *container, size_t size) {
+@@ -192,14 +227,15 @@ ShaderContainerHolds(const void *container, size_t size) {
+     return false;
+   auto hash = md5::checkDxbcHash(container, size);
+   if (auto own = Own(container, size); hash == md5::DxbcHash::Holds && own) {
++    auto &known = KnownDigests();
+     {
+       std::shared_lock lock(known_lock);
+-      if (known.contains(*own))
++      if (known.find(*own))
+         return true;
+     }
+     auto digest = Sha1HashState::compute(container, size);
+     std::lock_guard lock(known_lock);
+-    known.emplace(*own, digest);
++    known.insert(*own, digest);
+   }
+   return hash == md5::DxbcHash::Holds || (hash == md5::DxbcHash::None && experimental_shader_models);
+ }
+@@ -225,46 +261,48 @@ ShaderContainerLength(const void *code, size_t size) {
+ }
+ 
+ // Memoize shader bytecode SHA-1 digests by (ptr, size) with byte comparison verification
+-// so repeated pipeline creations with unsigned/unregistered blobs avoid redundant hashing (blackwine 0026c5c).
++// using a bounded S3-FIFO cache (with ghost queue) so one-shot shaders are evicted rather
++// than freezing the cache once the byte budget is reached.
+ class BytecodeDigestMemo {
+ public:
++  BytecodeDigestMemo() :
++      entries_(
++          ParseS3FifoEnv("MULLION_S3FIFO_DIGEST_ENTRIES", kDefaultMaxEntries),
++          ParseS3FifoEnv("MULLION_S3FIFO_DIGEST_MB", kDefaultMaxRetainedMB, 1) << 20
++      ) {}
++
+   Sha1Digest
+   digest(const void *ptr, size_t len) {
+     if (!ptr || len == 0)
+       return Sha1HashState::compute(ptr, len);
+     {
+       std::shared_lock lock(mutex_);
+-      auto it = entries_.find(ptr);
+-      if (it != entries_.end() && it->second.len == len && !std::memcmp(it->second.copy.get(), ptr, len))
+-        return it->second.digest;
++      if (auto *e = entries_.find(ptr); e && e->len == len && !std::memcmp(e->copy.get(), ptr, len))
++        return e->digest;
+     }
+     Sha1Digest d = Sha1HashState::compute(ptr, len);
+-    std::lock_guard lock(mutex_);
+-    auto &e = entries_[ptr];
+-    size_t retained = bytes_ - (e.copy ? e.len : 0);
+-    if (retained + len > kMaxRetainedBytes) {
+-      if (!e.copy)
+-        entries_.erase(ptr);
++    if (len > entries_.max_bytes())
+       return d;
+-    }
+-    e.copy.reset(new uint8_t[len]);
+-    std::memcpy(e.copy.get(), ptr, len);
+-    e.len = len;
+-    e.digest = d;
+-    bytes_ = retained + len;
++    Entry entry;
++    entry.copy.reset(new uint8_t[len]);
++    std::memcpy(entry.copy.get(), ptr, len);
++    entry.len = len;
++    entry.digest = d;
++    std::lock_guard lock(mutex_);
++    entries_.insert_or_assign(ptr, std::move(entry), len);
+     return d;
+   }
+ 
+ private:
+-  static constexpr size_t kMaxRetainedBytes = 64u << 20;
++  static constexpr size_t kDefaultMaxEntries = 8192;
++  static constexpr size_t kDefaultMaxRetainedMB = 64;
+   struct Entry {
+     std::unique_ptr<uint8_t[]> copy;
+     size_t len = 0;
+     Sha1Digest digest{};
+   };
+   mullion::shared_mutex mutex_;
+-  std::unordered_map<const void *, Entry> entries_;
+-  size_t bytes_ = 0;
++  S3FifoCache<const void *, Entry> entries_;
+ };
+ 
+ static BytecodeDigestMemo &
+@@ -278,8 +316,8 @@ ShaderDigest(const void *code, size_t size) {
+   size = ShaderContainerLength(code, size);
+   if (auto own = Own(code, size)) {
+     std::shared_lock lock(known_lock);
+-    if (auto found = known.find(*own); found != known.end())
+-      return found->second;
++    if (auto *found = KnownDigests().find(*own))
++      return *found;
+   }
+   return GetBytecodeDigestMemo().digest(code, size);
+ }
+diff --git a/src/d3d12/d3d12_device.hpp b/src/d3d12/d3d12_device.hpp
+index 9926f3c..8b09ebd 100644
+--- a/src/d3d12/d3d12_device.hpp
++++ b/src/d3d12/d3d12_device.hpp
+@@ -41,9 +41,12 @@
+ #include "config/config.hpp"
+ #include "log/log.hpp"
+ #include "sha1/sha1_util.hpp"
++#include "util_env.hpp"
++#include "util_s3fifo.hpp"
+ #include <array>
+ #include <atomic>
+ #include <chrono>
++#include <cstdlib>
+ #include <deque>
+ #include <functional>
+ #include <map>
+@@ -970,14 +973,44 @@ public:
+   // a copy of `code` that outlives the application's, the one other pipelines of the shader hold while they live
+   std::shared_ptr<const std::string> KeepShader(D3D12_SHADER_BYTECODE code);
+   // the Metal functions pipelines are made of, with what they were loaded from, by their conversion's key
+-  // (CompileFunction): made once while any pipeline holds them
++  // (CompileFunction): live pipelines pin them via shared_ptr in `made`, while `hot` retains a bounded S3-FIFO
++  // working set across pipeline destruction/recreation without leaking dead weak_ptr tombstones
+   struct SharedFunction {
+     WMT::Reference<WMT::Function> function;
+     WMT::Reference<WMT::DispatchData> data;
++    size_t data_bytes = 0;
+   };
+-  struct {
++  struct FunctionCache {
++    static constexpr size_t kDefaultMaxEntries = 1024;
++    static constexpr size_t kDefaultMaxMB = 64;
++
++    FunctionCache() :
++        hot(
++            envLimit("MULLION_S3FIFO_FUNCTIONS", kDefaultMaxEntries, 16),
++            envLimit("MULLION_S3FIFO_FUNCTION_MB", kDefaultMaxMB, 1) << 20,
++            {},
++            [this](const Sha1Digest &key, std::shared_ptr<const SharedFunction> &&evicted) {
++              evicted.reset();
++              if (auto it = made.find(key); it != made.end() && it->second.expired())
++                made.erase(it);
++            }
++        ) {}
++
++    static size_t
++    envLimit(const char *name, size_t fallback, size_t min_value) {
++      auto raw = env::getEnvVar(name);
++      if (raw.empty())
++        return fallback;
++      char *end = nullptr;
++      unsigned long long parsed = std::strtoull(raw.c_str(), &end, 10);
++      if (!end || *end != '\0' || parsed < min_value)
++        return fallback;
++      return static_cast<size_t>(parsed);
++    }
++
+     mullion::mutex mutex;
+     std::unordered_map<Sha1Digest, std::weak_ptr<const SharedFunction>> made;
++    S3FifoCache<Sha1Digest, std::shared_ptr<const SharedFunction>> hot;
+   } functions;
+   // the ray tracing shaders state objects are made of, by their conversion's key (d3d12_state_object.cpp), which
+   // names their Metal function: a pipeline links one function of a name, so there is one while any state object
+diff --git a/src/d3d12/d3d12_pipeline_graphics.cpp b/src/d3d12/d3d12_pipeline_graphics.cpp
+index e799c7c..0bfd74b 100644
+--- a/src/d3d12/d3d12_pipeline_graphics.cpp
++++ b/src/d3d12/d3d12_pipeline_graphics.cpp
+@@ -621,27 +621,39 @@ CompileFunction(
+     return kept->function;
+   };
+   auto share = [&](WMT::Reference<WMT::Function> function, WMT::Reference<WMT::DispatchData> data) {
+-    auto kept = std::make_shared<const MTLD3D12Device::SharedFunction>(std::move(function), std::move(data));
++    size_t data_bytes = data ? data.getBytes(nullptr, 0) : 0;
++    auto kept = std::make_shared<const MTLD3D12Device::SharedFunction>(
++        MTLD3D12Device::SharedFunction{std::move(function), std::move(data), data_bytes}
++    );
+     if (enabled) {
+       std::lock_guard lock(shared.mutex);
+       auto &made = shared.made[key];
+       if (auto other = made.lock())
+-        kept = other;
++        kept = std::move(other);
+       else
+         made = kept;
++      shared.hot.insert(key, kept, kept->data_bytes);
+     }
+-    return keep(kept);
++    return keep(std::move(kept));
+   };
+-  // the function a pipeline of the device already holds
++  // the function a pipeline of the device already holds or that remains warm in S3-FIFO
+   auto made = [&]() -> WMT::Reference<WMT::Function> {
+     if (!enabled)
+       return {};
+     std::unique_lock lock(shared.mutex);
+-    if (auto found = shared.made.find(key); found != shared.made.end())
++    if (auto *hot = shared.hot.find(key)) {
++      auto kept = *hot;
++      lock.unlock();
++      return keep(std::move(kept));
++    }
++    if (auto found = shared.made.find(key); found != shared.made.end()) {
+       if (auto kept = found->second.lock()) {
++        shared.hot.insert(key, kept, kept->data_bytes);
+         lock.unlock();
+-        return keep(kept);
++        return keep(std::move(kept));
+       }
++      shared.made.erase(found);
++    }
+     return {};
+   };
+   if (auto function = made())
+diff --git a/src/mullion/mullion_shader_cache.cpp b/src/mullion/mullion_shader_cache.cpp
+index a8b27fc..983c45a 100644
+--- a/src/mullion/mullion_shader_cache.cpp
++++ b/src/mullion/mullion_shader_cache.cpp
+@@ -1,9 +1,27 @@
+ #include "mullion_shader_cache.hpp"
+ #include "util_env.hpp"
+ #include "util_string.hpp"
++#include <cstdlib>
+ 
+ namespace mullion {
+ 
++namespace {
++size_t
++S3FifoEnvLimit(const char *name, size_t fallback, size_t min_value = 16) {
++  auto raw = env::getEnvVar(name);
++  if (raw.empty())
++    return fallback;
++  char *end = nullptr;
++  unsigned long long parsed = std::strtoull(raw.c_str(), &end, 10);
++  if (!end || *end != '\0' || parsed < min_value)
++    return fallback;
++  return static_cast<size_t>(parsed);
++}
++
++constexpr size_t kDefaultReflectionCacheEntries = 4096;
++constexpr size_t kDefaultArchivedCacheEntries = 65536;
++} // namespace
++
+ ShaderCache &
+ ShaderCache::getInstance(WMTMetalVersion version) {
+   static mullion::mutex mutex;
+@@ -80,8 +98,8 @@ ShaderCache::archivedShard(const Sha1Digest &pipeline) {
+     return std::nullopt;
+   {
+     std::shared_lock lock(archived_mutex_);
+-    if (auto found = archived_.find(pipeline); found != archived_.end())
+-      return found->second;
++    if (auto *found = archived_.find(pipeline))
++      return *found;
+   }
+   auto marker = getReader().get(ArchivedKey(pipeline));
+   if (!marker)
+@@ -93,7 +111,8 @@ ShaderCache::archivedShard(const Sha1Digest &pipeline) {
+   else if (size != sizeof(shard) || shard == UINT16_MAX)
+     return std::nullopt;
+   std::unique_lock lock(archived_mutex_);
+-  return archived_.try_emplace(pipeline, shard).first->second;
++  auto [entry, _] = archived_.insert(pipeline, shard);
++  return entry ? std::optional<uint16_t>(*entry) : std::optional<uint16_t>(shard);
+ }
+ 
+ bool
+@@ -112,7 +131,7 @@ ShaderCache::seedArchived(std::span<const std::pair<Sha1Digest, uint16_t>> entri
+   std::unique_lock lock(archived_mutex_);
+   archived_.reserve(archived_.size() + entries.size());
+   for (const auto &[key, shard] : entries)
+-    archived_.try_emplace(key, shard);
++    archived_.insert(key, shard);
+ }
+ 
+ void
+@@ -121,11 +140,12 @@ ShaderCache::setArchived(const Sha1Digest &pipeline, uint16_t shard) {
+     return;
+   {
+     std::unique_lock lock(archived_mutex_);
+-    auto [entry, added] = archived_.try_emplace(pipeline, shard);
++    auto [entry, added] = archived_.insert(pipeline, shard);
+     // after losing a file, replay may put the pipeline in a later shard
+-    if (!added && entry->second == shard)
++    if (!added && entry && *entry == shard)
+       return;
+-    entry->second = shard;
++    if (entry)
++      *entry = shard;
+   }
+   getWriter().set(ArchivedKey(pipeline), WMT::MakeDispatchData(&shard, sizeof(shard)));
+ }
+@@ -136,8 +156,8 @@ ShaderCache::getReflection(const Sha1Digest &shader, ShaderReflection &reflectio
+     return false;
+   {
+     std::shared_lock lock(reflections_mutex_);
+-    if (auto found = reflections_.find(shader); found != reflections_.end()) {
+-      reflection = found->second;
++    if (auto *found = reflections_.find(shader)) {
++      reflection = *found;
+       return true;
+     }
+   }
+@@ -170,7 +190,7 @@ ShaderCache::getReflection(const Sha1Digest &shader, ShaderReflection &reflectio
+            record.arguments * sizeof(MTL_SM50_SHADER_ARGUMENT));
+   reflection = read;
+   std::unique_lock lock(reflections_mutex_);
+-  reflections_.emplace(shader, std::move(read));
++  reflections_.insert(shader, std::move(read));
+   return true;
+ }
+ 
+@@ -180,7 +200,7 @@ ShaderCache::setReflection(const Sha1Digest &shader, const ShaderReflection &ref
+     return;
+   {
+     std::unique_lock lock(reflections_mutex_);
+-    if (!reflections_.emplace(shader, reflection).second)
++    if (!reflections_.insert(shader, reflection).second)
+       return;
+   }
+   ReflectionRecord record{{}, {}, sizeof(MTL_SM50_SHADER_ARGUMENT), uint32_t(reflection.arguments.size())};
+@@ -196,7 +216,9 @@ ShaderCache::setReflection(const Sha1Digest &shader, const ShaderReflection &ref
+     writer.set(ReflectionKey(shader), WMT::MakeDispatchData(bytes.data(), bytes.size()));
+ }
+ 
+-ShaderCache::ShaderCache(WMTMetalVersion metal_version) {
++ShaderCache::ShaderCache(WMTMetalVersion metal_version) :
++    reflections_(S3FifoEnvLimit("MULLION_S3FIFO_REFLECTIONS", kDefaultReflectionCacheEntries)),
++    archived_(S3FifoEnvLimit("MULLION_S3FIFO_ARCHIVED", kDefaultArchivedCacheEntries)) {
+   auto path = ShaderCacheDirectory();
+   if (path.empty())
+     return;
+diff --git a/src/mullion/mullion_shader_cache.hpp b/src/mullion/mullion_shader_cache.hpp
+index c954091..e654784 100644
+--- a/src/mullion/mullion_shader_cache.hpp
++++ b/src/mullion/mullion_shader_cache.hpp
+@@ -4,10 +4,10 @@
+ #include "airconv_public.h"
+ #include "mullion_format.hpp"
+ #include "sha1/sha1_util.hpp"
++#include "util_s3fifo.hpp"
+ #include <optional>
+ #include <span>
+ #include <string>
+-#include <unordered_map>
+ #include <utility>
+ #include <vector>
+ 
+@@ -95,11 +95,11 @@ public:
+   ShaderCache(const ShaderCache &copy) = delete;
+ 
+ private:
+-  // those read or stored in this process
++  // those read or stored in this process, bounded by S3-FIFO (disk cache backs misses)
+   mullion::shared_mutex reflections_mutex_;
+-  std::unordered_map<Sha1Digest, ShaderReflection> reflections_;
++  S3FifoCache<Sha1Digest, ShaderReflection> reflections_;
+   mullion::shared_mutex archived_mutex_;
+-  std::unordered_map<Sha1Digest, uint16_t> archived_;
++  S3FifoCache<Sha1Digest, uint16_t> archived_;
+ 
+   WMT::Reference<WMT::CacheWriter> scache_writer_;
+   WMT::Reference<WMT::CacheReader> scache_reader_;
+diff --git a/src/util/util_s3fifo.hpp b/src/util/util_s3fifo.hpp
+new file mode 100644
+index 0000000..e45098e
+--- /dev/null
++++ b/src/util/util_s3fifo.hpp
+@@ -0,0 +1,453 @@
++/*
++ * S3-FIFO bounded cache with ghost queue and in-use reference preservation.
++ *
++ * Based on S3-FIFO (Yang et al., SOSP '23; ldos-project/libCacheSim):
++ *   - Small FIFO (~10% of capacity) filters one-hit wonders.
++ *   - Main FIFO (~90% of capacity) retains frequently accessed entries with
++ *     2-bit saturating frequency counters (0..3) and FIFO-reinsertion.
++ *   - Ghost FIFO (~90% of capacity, keys only) tracks recently evicted Small
++ *     keys so returning hot entries are admitted directly into Main.
++ *
++ * Read hits update the per-entry frequency counter atomically with no list
++ * splicing, making read-path lookups safe under std::shared_lock.
++ */
++
++#pragma once
++
++#include <algorithm>
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <functional>
++#include <list>
++#include <unordered_map>
++#include <utility>
++
++namespace mullion {
++
++struct S3FifoStats {
++  uint64_t hits = 0;
++  uint64_t misses = 0;
++  uint64_t ghost_hits = 0;
++  uint64_t promotions = 0;
++  uint64_t evictions = 0;
++  uint64_t pinned_skips = 0;
++};
++
++template <
++    typename Key,
++    typename Value,
++    typename Hash = std::hash<Key>,
++    typename Equal = std::equal_to<Key>>
++class S3FifoCache {
++public:
++  using CanEvictFn = std::function<bool(const Value &)>;
++  using OnEvictFn = std::function<void(const Key &, Value &&)>;
++
++  static constexpr uint8_t kMaxFreq = 3;
++
++  explicit S3FifoCache(
++      size_t max_entries,
++      size_t max_bytes = 0,
++      CanEvictFn can_evict = {},
++      OnEvictFn on_evict = {}
++  ) :
++      max_entries_(std::max<size_t>(1, max_entries)),
++      small_cap_(std::max<size_t>(1, max_entries_ / 10)),
++      main_cap_(max_entries_ > small_cap_ ? max_entries_ - small_cap_ : 0),
++      ghost_cap_(std::max<size_t>(1, main_cap_)),
++      max_bytes_(max_bytes),
++      small_byte_cap_(max_bytes_ ? std::max<size_t>(1, max_bytes_ / 10) : 0),
++      main_byte_cap_(max_bytes_ > small_byte_cap_ ? max_bytes_ - small_byte_cap_ : 0),
++      can_evict_(std::move(can_evict)),
++      on_evict_(std::move(on_evict)) {}
++
++  S3FifoCache(const S3FifoCache &) = delete;
++  S3FifoCache &operator=(const S3FifoCache &) = delete;
++  S3FifoCache(S3FifoCache &&) = delete;
++  S3FifoCache &operator=(S3FifoCache &&) = delete;
++
++  // Lookup and bump saturating frequency counter atomically. Safe under shared_lock.
++  const Value *
++  find(const Key &key) const {
++    auto it = index_.find(key);
++    if (it == index_.end()) {
++      misses_.fetch_add(1, std::memory_order_relaxed);
++      return nullptr;
++    }
++    bump_freq(*it->second);
++    hits_.fetch_add(1, std::memory_order_relaxed);
++    return &it->second->value;
++  }
++
++  Value *
++  find(const Key &key) {
++    auto it = index_.find(key);
++    if (it == index_.end()) {
++      misses_.fetch_add(1, std::memory_order_relaxed);
++      return nullptr;
++    }
++    bump_freq(*it->second);
++    hits_.fetch_add(1, std::memory_order_relaxed);
++    return &it->second->value;
++  }
++
++  bool
++  contains(const Key &key) const {
++    return index_.find(key) != index_.end();
++  }
++
++  bool
++  in_ghost(const Key &key) const {
++    return ghost_index_.find(key) != ghost_index_.end();
++  }
++
++  // Insert only if key is absent (like unordered_map::try_emplace).
++  // Returns {pointer to stored value (or nullptr if rejected as oversized), inserted}.
++  std::pair<Value *, bool>
++  insert(const Key &key, Value value, size_t entry_bytes = 0) {
++    if (auto it = index_.find(key); it != index_.end()) {
++      bump_freq(*it->second);
++      hits_.fetch_add(1, std::memory_order_relaxed);
++      return {&it->second->value, false};
++    }
++    if (max_bytes_ > 0 && entry_bytes > max_bytes_)
++      return {nullptr, false};
++
++    bool promoted_from_ghost = consume_ghost(key);
++    evict_for_admission(entry_bytes);
++
++    Queue target = (promoted_from_ghost && main_cap_ > 0) ? Queue::Main : Queue::Small;
++    auto &queue = (target == Queue::Main) ? main_ : small_;
++    queue.emplace_front(key, std::move(value), entry_bytes, target);
++    auto node_it = queue.begin();
++    index_.emplace(node_it->key, node_it);
++
++    if (target == Queue::Main)
++      main_bytes_ += entry_bytes;
++    else
++      small_bytes_ += entry_bytes;
++    total_bytes_ += entry_bytes;
++
++    return {&node_it->value, true};
++  }
++
++  // Insert or replace existing entry's value and byte size.
++  Value *
++  insert_or_assign(const Key &key, Value value, size_t entry_bytes = 0) {
++    if (max_bytes_ > 0 && entry_bytes > max_bytes_)
++      return nullptr;
++
++    if (auto it = index_.find(key); it != index_.end()) {
++      Node &node = *it->second;
++      size_t old_bytes = node.bytes;
++      node.value = std::move(value);
++      node.bytes = entry_bytes;
++      if (node.queue == Queue::Main)
++        main_bytes_ = main_bytes_ - old_bytes + entry_bytes;
++      else
++        small_bytes_ = small_bytes_ - old_bytes + entry_bytes;
++      total_bytes_ = total_bytes_ - old_bytes + entry_bytes;
++      bump_freq(node);
++      while (max_bytes_ > 0 && total_bytes_ > max_bytes_) {
++        if (!evict_one(&key))
++          break;
++      }
++      return &node.value;
++    }
++    return insert(key, std::move(value), entry_bytes).first;
++  }
++
++  bool
++  erase(const Key &key) {
++    auto it = index_.find(key);
++    if (it == index_.end())
++      return false;
++    auto node_it = it->second;
++    if (node_it->queue == Queue::Main) {
++      main_bytes_ -= node_it->bytes;
++      total_bytes_ -= node_it->bytes;
++      index_.erase(it);
++      main_.erase(node_it);
++    } else {
++      small_bytes_ -= node_it->bytes;
++      total_bytes_ -= node_it->bytes;
++      index_.erase(it);
++      small_.erase(node_it);
++    }
++    return true;
++  }
++
++  void
++  clear() {
++    index_.clear();
++    small_.clear();
++    main_.clear();
++    ghost_index_.clear();
++    ghost_.clear();
++    small_bytes_ = 0;
++    main_bytes_ = 0;
++    total_bytes_ = 0;
++  }
++
++  void
++  reserve(size_t n) {
++    index_.reserve(std::min(n, max_entries_));
++  }
++
++  size_t size() const { return index_.size(); }
++  bool empty() const { return index_.empty(); }
++  size_t small_size() const { return small_.size(); }
++  size_t main_size() const { return main_.size(); }
++  size_t ghost_size() const { return ghost_.size(); }
++  size_t max_entries() const { return max_entries_; }
++  size_t max_bytes() const { return max_bytes_; }
++  size_t bytes() const { return total_bytes_; }
++
++  S3FifoStats
++  stats() const {
++    return S3FifoStats{
++        hits_.load(std::memory_order_relaxed),
++        misses_.load(std::memory_order_relaxed),
++        ghost_hits_,
++        promotions_,
++        evictions_,
++        pinned_skips_,
++    };
++  }
++
++private:
++  enum class Queue : uint8_t { Small, Main };
++
++  struct Node {
++    Key key;
++    Value value;
++    size_t bytes;
++    Queue queue;
++    mutable std::atomic<uint8_t> freq;
++
++    Node(const Key &k, Value &&v, size_t b, Queue q) :
++        key(k), value(std::move(v)), bytes(b), queue(q), freq(0) {}
++  };
++
++  using List = std::list<Node>;
++  using ListIter = typename List::iterator;
++  using GhostList = std::list<Key>;
++  using GhostIter = typename GhostList::iterator;
++
++  static void
++  bump_freq(const Node &node) {
++    uint8_t cur = node.freq.load(std::memory_order_relaxed);
++    while (cur < kMaxFreq &&
++           !node.freq.compare_exchange_weak(
++               cur, static_cast<uint8_t>(cur + 1), std::memory_order_relaxed, std::memory_order_relaxed
++           )) {
++    }
++  }
++
++  bool
++  consume_ghost(const Key &key) {
++    auto git = ghost_index_.find(key);
++    if (git == ghost_index_.end())
++      return false;
++    ghost_.erase(git->second);
++    ghost_index_.erase(git);
++    ghost_hits_++;
++    return true;
++  }
++
++  void
++  push_ghost(const Key &key) {
++    if (ghost_cap_ == 0)
++      return;
++    if (auto git = ghost_index_.find(key); git != ghost_index_.end()) {
++      ghost_.splice(ghost_.begin(), ghost_, git->second);
++      return;
++    }
++    while (ghost_.size() >= ghost_cap_) {
++      ghost_index_.erase(ghost_.back());
++      ghost_.pop_back();
++    }
++    ghost_.push_front(key);
++    ghost_index_.emplace(ghost_.front(), ghost_.begin());
++  }
++
++  bool
++  small_at_or_over_target() const {
++    if (small_.empty())
++      return false;
++    if (small_.size() >= small_cap_)
++      return true;
++    if (small_byte_cap_ > 0 && small_bytes_ >= small_byte_cap_)
++      return true;
++    return false;
++  }
++
++  bool
++  main_over_target() const {
++    if (main_.empty())
++      return false;
++    if (main_cap_ > 0 && main_.size() > main_cap_)
++      return true;
++    if (main_byte_cap_ > 0 && main_bytes_ > main_byte_cap_)
++      return true;
++    return false;
++  }
++
++  bool
++  needs_eviction_for_admission(size_t incoming_bytes) const {
++    if (index_.size() >= max_entries_)
++      return true;
++    if (max_bytes_ > 0 && total_bytes_ + incoming_bytes > max_bytes_)
++      return true;
++    return false;
++  }
++
++  void
++  evict_for_admission(size_t incoming_bytes) {
++    while (needs_eviction_for_admission(incoming_bytes)) {
++      if (!evict_one(nullptr))
++        break;
++    }
++  }
++
++  bool
++  is_protected(const Node &node, const Key *skip_key) const {
++    if (skip_key && Equal{}(node.key, *skip_key))
++      return true;
++    if (can_evict_ && !can_evict_(node.value))
++      return true;
++    return false;
++  }
++
++  bool
++  evict_one(const Key *skip_key) {
++    if (small_at_or_over_target() || main_.empty()) {
++      if (evict_small(/*allow_main_fallback=*/true, skip_key))
++        return true;
++      return false;
++    }
++    if (evict_main(skip_key))
++      return true;
++    if (!small_.empty())
++      return evict_small(/*allow_main_fallback=*/false, skip_key);
++    return false;
++  }
++
++  bool
++  evict_small(bool allow_main_fallback, const Key *skip_key) {
++    size_t scan_limit = small_.size();
++    for (size_t scanned = 0; scanned < scan_limit && !small_.empty(); ++scanned) {
++      auto it = std::prev(small_.end());
++      uint8_t f = it->freq.load(std::memory_order_relaxed);
++      if (f > 0 && main_cap_ > 0) {
++        it->freq.store(0, std::memory_order_relaxed);
++        it->queue = Queue::Main;
++        small_bytes_ -= it->bytes;
++        main_bytes_ += it->bytes;
++        main_.splice(main_.begin(), small_, it);
++        promotions_++;
++        if (main_over_target() && evict_main(skip_key))
++          return true;
++        continue;
++      }
++
++      if (is_protected(*it, skip_key)) {
++        small_.splice(small_.begin(), small_, it);
++        pinned_skips_++;
++        continue;
++      }
++
++      // Cold one-hit entry: evict from Small and record key in Ghost.
++      Key evicted_key = std::move(it->key);
++      Value evicted_value = std::move(it->value);
++      size_t evicted_bytes = it->bytes;
++      index_.erase(evicted_key);
++      small_bytes_ -= evicted_bytes;
++      total_bytes_ -= evicted_bytes;
++      small_.erase(it);
++      evictions_++;
++      push_ghost(evicted_key);
++      if (on_evict_)
++        on_evict_(evicted_key, std::move(evicted_value));
++      return true;
++    }
++
++    if (allow_main_fallback && !main_.empty())
++      return evict_main(skip_key);
++    return false;
++  }
++
++  bool
++  evict_main(const Key *skip_key) {
++    if (main_.empty())
++      return false;
++
++    const size_t max_steps = (static_cast<size_t>(kMaxFreq) + 1) * main_.size();
++    size_t consecutive_protected = 0;
++
++    for (size_t step = 0; step < max_steps && !main_.empty(); ++step) {
++      auto it = std::prev(main_.end());
++      if (is_protected(*it, skip_key)) {
++        main_.splice(main_.begin(), main_, it);
++        pinned_skips_++;
++        if (++consecutive_protected >= main_.size())
++          return false;
++        continue;
++      }
++
++      consecutive_protected = 0;
++      uint8_t f = it->freq.load(std::memory_order_relaxed);
++      if (f > 0) {
++        it->freq.store(static_cast<uint8_t>(f - 1), std::memory_order_relaxed);
++        main_.splice(main_.begin(), main_, it);
++        continue;
++      }
++
++      // Main eviction does not enter Ghost per S3-FIFO specification.
++      Key evicted_key = std::move(it->key);
++      Value evicted_value = std::move(it->value);
++      size_t evicted_bytes = it->bytes;
++      index_.erase(evicted_key);
++      main_bytes_ -= evicted_bytes;
++      total_bytes_ -= evicted_bytes;
++      main_.erase(it);
++      evictions_++;
++      if (on_evict_)
++        on_evict_(evicted_key, std::move(evicted_value));
++      return true;
++    }
++    return false;
++  }
++
++  size_t max_entries_;
++  size_t small_cap_;
++  size_t main_cap_;
++  size_t ghost_cap_;
++  size_t max_bytes_;
++  size_t small_byte_cap_;
++  size_t main_byte_cap_;
++
++  size_t small_bytes_ = 0;
++  size_t main_bytes_ = 0;
++  size_t total_bytes_ = 0;
++
++  List small_;
++  List main_;
++  std::unordered_map<Key, ListIter, Hash, Equal> index_;
++
++  GhostList ghost_;
++  std::unordered_map<Key, GhostIter, Hash, Equal> ghost_index_;
++
++  CanEvictFn can_evict_;
++  OnEvictFn on_evict_;
++
++  mutable std::atomic<uint64_t> hits_{0};
++  mutable std::atomic<uint64_t> misses_{0};
++  uint64_t ghost_hits_ = 0;
++  uint64_t promotions_ = 0;
++  uint64_t evictions_ = 0;
++  uint64_t pinned_skips_ = 0;
++};
++
++} // namespace mullion
+diff --git a/tests/host/meson.build b/tests/host/meson.build
+index c26cec3..f3cb74f 100644
+--- a/tests/host/meson.build
++++ b/tests/host/meson.build
+@@ -197,3 +197,5 @@ test('host_thunk32_args', find_program('python3', native : true),
+ # the router's rules, every one of them, without a GPU or a Windows: the policy takes its input as an argument, so
+ # precedence, the environment and the 32-bit rule are all reachable here
+ test('host_router', executable('host_router', 'router.cpp', override_options : ['cpp_std=c++20'], native : true), suite : 'host')
++# S3-FIFO bounded cache policy: small/main/ghost queues, byte budgets, in-use pinning and concurrent read hits
++test('host_s3fifo', executable('host_s3fifo', 's3fifo.cpp', override_options : ['cpp_std=c++20'], native : true), suite : 'host')
+diff --git a/tests/host/s3fifo.cpp b/tests/host/s3fifo.cpp
+new file mode 100644
+index 0000000..f11a396
+--- /dev/null
++++ b/tests/host/s3fifo.cpp
+@@ -0,0 +1,340 @@
++#include "../../src/util/util_s3fifo.hpp"
++
++#include <atomic>
++#include <cassert>
++#include <cstdint>
++#include <cstdio>
++#include <memory>
++#include <shared_mutex>
++#include <thread>
++#include <unordered_map>
++#include <vector>
++
++using mullion::S3FifoCache;
++
++static void
++test_small_filters_one_hit_wonders() {
++  // Capacity 20 -> Small cap = 2, Main cap = 18, Ghost cap = 18.
++  S3FifoCache<int, int> cache(20);
++
++  // Admit 10 hot keys and hit them once so they promote to Main when pushed out of Small.
++  for (int i = 0; i < 10; ++i) {
++    auto [val, inserted] = cache.insert(i, i * 10);
++    assert(inserted && val && *val == i * 10);
++    assert(cache.find(i) != nullptr);
++  }
++  // Flood with 200 one-hit scan keys.
++  for (int i = 1000; i < 1200; ++i) {
++    auto [val, inserted] = cache.insert(i, i);
++    assert(inserted && val);
++  }
++
++  // Hot keys promoted into Main must survive the one-hit scan!
++  int surviving_hot = 0;
++  for (int i = 0; i < 10; ++i) {
++    if (cache.find(i) != nullptr)
++      surviving_hot++;
++  }
++  assert(surviving_hot == 10);
++  assert(cache.size() <= 20);
++  assert(cache.stats().promotions >= 10);
++  assert(cache.stats().evictions >= 180);
++}
++
++static void
++test_ghost_promotes_directly_to_main() {
++  // Capacity 10 -> Small cap = 1, Main cap = 9, Ghost cap = 9.
++  S3FifoCache<int, int> cache(10);
++
++  // Fill capacity with untouched entries so Small evicts key 0 into Ghost.
++  for (int i = 0; i < 12; ++i)
++    cache.insert(i, i);
++
++  // Key 0 was evicted from Small with freq=0, so it must be present in Ghost.
++  assert(!cache.contains(0));
++  assert(cache.in_ghost(0));
++
++  size_t main_before = cache.main_size();
++  uint64_t ghost_hits_before = cache.stats().ghost_hits;
++
++  // Re-inserting key 0 hits Ghost and admits directly into Main.
++  auto [val, inserted] = cache.insert(0, 999);
++  assert(inserted && val && *val == 999);
++  assert(!cache.in_ghost(0));
++  assert(cache.stats().ghost_hits == ghost_hits_before + 1);
++  assert(cache.main_size() == main_before + 1);
++}
++
++static void
++test_main_reinsertion_and_no_ghost_on_main_eviction() {
++  // Capacity 10 -> Small cap = 1, Main cap = 9.
++  S3FifoCache<int, int> cache(10);
++
++  // Promote 9 keys (0..8) into Main, and make keys 0..2 very hot (freq = 3).
++  for (int i = 0; i < 9; ++i) {
++    cache.insert(i, i);
++    cache.find(i); // freq=1 in Small
++  }
++  // Push key 8 out of Small into Main too.
++  cache.insert(9, 9);
++  cache.find(9);
++  cache.insert(10, 10); // pushes 9 -> Main, evicting oldest from Main if needed
++
++  // Touch keys 1..3 repeatedly in Main so freq saturates at 3.
++  for (int round = 0; round < 5; ++round) {
++    for (int k = 1; k <= 3; ++k)
++      assert(cache.find(k) != nullptr);
++  }
++
++  // Promote 9 new keys (100..108) into Main to displace cold Main entries while hot 1..3 survive.
++  for (int k = 100; k < 109; ++k) {
++    cache.insert(k, k);
++    cache.find(k); // ensure promotion to Main
++  }
++  cache.insert(999, 999);
++
++  for (int k = 1; k <= 3; ++k)
++    assert(cache.contains(k));
++
++  // Verify Main evictions do not pollute Ghost (at least one cold Main key was evicted and is NOT in Ghost).
++  bool saw_main_evicted_not_in_ghost = false;
++  for (int k = 4; k <= 8; ++k) {
++    if (!cache.contains(k) && !cache.in_ghost(k))
++      saw_main_evicted_not_in_ghost = true;
++  }
++  assert(saw_main_evicted_not_in_ghost);
++}
++
++static void
++test_byte_budget_and_oversize_rejection() {
++  // Max 100 entries, max 1024 bytes.
++  S3FifoCache<int, std::vector<uint8_t>> cache(100, 1024);
++
++  // Oversized single entry (> max_bytes) is rejected without wiping existing cache.
++  cache.insert(1, std::vector<uint8_t>(256, 1), 256);
++  auto [rejected, inserted] = cache.insert(2, std::vector<uint8_t>(2048, 2), 2048);
++  assert(!inserted && rejected == nullptr);
++  assert(cache.contains(1));
++  assert(cache.bytes() == 256);
++
++  // Insert 20 entries of 256 bytes each -> cache must stay <= 1024 bytes.
++  for (int i = 10; i < 30; ++i) {
++    auto [val, ok] = cache.insert(i, std::vector<uint8_t>(256, uint8_t(i)), 256);
++    assert(ok && val != nullptr);
++    assert(cache.bytes() <= 1024);
++  }
++
++  // insert_or_assign updating byte size keeps byte accounting exact.
++  auto *updated = cache.insert_or_assign(29, std::vector<uint8_t>(512, 9), 512);
++  assert(updated != nullptr);
++  assert(cache.bytes() <= 1024);
++}
++
++struct FakePipeline {
++  int id = 0;
++  std::atomic<bool> done{false};
++  bool GetIsDone() const { return done.load(std::memory_order_acquire); }
++};
++
++static void
++test_in_use_pinning_preserves_references() {
++  // Mirrors D3D11 PipelineCache: never evict unfinished or externally-referenced pipelines.
++  auto can_evict = [](const std::shared_ptr<FakePipeline> &p) {
++    return p && p->GetIsDone() && p.use_count() == 1;
++  };
++  S3FifoCache<int, std::shared_ptr<FakePipeline>> cache(4, 0, can_evict);
++
++  // Insert 6 entries that are STILL compiling (done == false): all must be preserved (soft overshoot, no hang).
++  std::vector<std::shared_ptr<FakePipeline>> compiling;
++  for (int i = 0; i < 6; ++i) {
++    auto p = std::make_shared<FakePipeline>();
++    p->id = i;
++    cache.insert(i, p);
++    compiling.push_back(p);
++  }
++  assert(cache.size() == 6);
++  assert(cache.stats().pinned_skips > 0);
++  assert(cache.stats().evictions == 0);
++
++  // Mark all compiling tasks done, but keep external strong references to keys 0 and 1.
++  for (auto &p : compiling)
++    p->done.store(true, std::memory_order_release);
++  auto pinned0 = compiling[0];
++  auto pinned1 = compiling[1];
++  compiling.clear();
++
++  // Insert new completed entries: keys 0 and 1 MUST stay alive & pinned, while unpinned 2..5 evict.
++  for (int i = 10; i < 20; ++i) {
++    auto p = std::make_shared<FakePipeline>();
++    p->id = i;
++    p->done.store(true, std::memory_order_release);
++    cache.insert(i, p);
++  }
++  assert(cache.contains(0));
++  assert(cache.contains(1));
++  assert(cache.size() <= 4);
++  assert(pinned0.use_count() == 2);
++  assert(pinned1.use_count() == 2);
++
++  // Release external references: now 0 and 1 become evictable on subsequent insertions.
++  pinned0.reset();
++  pinned1.reset();
++  for (int i = 20; i < 30; ++i) {
++    auto p = std::make_shared<FakePipeline>();
++    p->id = i;
++    p->done.store(true, std::memory_order_release);
++    cache.insert(i, p);
++  }
++  assert(!cache.contains(0));
++  assert(!cache.contains(1));
++  assert(cache.size() <= 4);
++}
++
++static void
++test_weak_active_plus_s3fifo_hot_hybrid() {
++  // Mirrors MTLD3D12Device::FunctionCache: active pipelines pin via weak_ptr table, S3-FIFO retains hot set.
++  struct SharedFn {
++    int id;
++    size_t bytes;
++  };
++  std::unordered_map<int, std::weak_ptr<const SharedFn>> made;
++  S3FifoCache<int, std::shared_ptr<const SharedFn>> hot(
++      4,
++      1024,
++      {},
++      [&](const int &key, std::shared_ptr<const SharedFn> &&evicted) {
++        evicted.reset();
++        if (auto it = made.find(key); it != made.end() && it->second.expired())
++          made.erase(it);
++      }
++  );
++
++  // Active pipeline holds fn 0.
++  auto live0 = std::make_shared<const SharedFn>(SharedFn{0, 256});
++  made[0] = live0;
++  hot.insert(0, live0, live0->bytes);
++
++  // Churn 50 transient functions with no live external holder.
++  for (int i = 1; i <= 50; ++i) {
++    auto tmp = std::make_shared<const SharedFn>(SharedFn{i, 256});
++    made[i] = tmp;
++    hot.insert(i, tmp, tmp->bytes);
++  }
++
++  // Live fn 0's weak_ptr MUST still be valid in `made` even if evicted from `hot`.
++  assert(made.contains(0));
++  assert(made[0].lock() == live0);
++  // Dead tombstones from transient functions must have been pruned!
++  assert(made.size() <= 5);
++
++  // Releasing live0 and churning cleans up cleanly.
++  live0.reset();
++  hot.insert(0, std::make_shared<const SharedFn>(SharedFn{0, 256}), 256);
++  for (int i = 51; i <= 70; ++i) {
++    auto tmp = std::make_shared<const SharedFn>(SharedFn{i, 256});
++    made[i] = tmp;
++    hot.insert(i, tmp, tmp->bytes);
++  }
++  assert(made.size() <= 4);
++}
++
++static void
++test_concurrent_shared_reads_and_writes() {
++  std::shared_mutex mtx;
++  S3FifoCache<int, int> cache(64);
++  for (int i = 0; i < 64; ++i)
++    cache.insert(i, i * 3);
++
++  std::atomic<bool> stop{false};
++  std::vector<std::thread> readers;
++  for (int t = 0; t < 4; ++t) {
++    readers.emplace_back([&, t] {
++      int key = t;
++      while (!stop.load(std::memory_order_relaxed)) {
++        std::shared_lock lock(mtx);
++        if (auto *v = cache.find(key % 128))
++          assert(*v == (key % 128) * 3);
++        key += 7;
++      }
++    });
++  }
++
++  std::thread writer([&] {
++    for (int i = 0; i < 2000; ++i) {
++      int k = i % 128;
++      std::unique_lock lock(mtx);
++      cache.insert_or_assign(k, k * 3);
++      assert(cache.size() <= 64);
++    }
++    stop.store(true, std::memory_order_relaxed);
++  });
++
++  writer.join();
++  for (auto &r : readers)
++    r.join();
++
++  assert(cache.size() <= 64);
++  assert(cache.stats().hits > 0);
++}
++
++static void
++test_scan_resistance_vs_freeze_and_fifo() {
++  // Compare S3-FIFO hit rate against naive fill-and-freeze (old BytecodeDigestMemo) on a
++  // phase-shift + scan workload: phase 1 fills with 100 cold shaders, phase 2 repeats 40 hot shaders
++  // interleaved with 400 one-shot shaders (cache capacity = 64).
++  S3FifoCache<int, int> s3(64);
++  std::unordered_map<int, int> frozen;
++
++  auto access_s3 = [&](int k) -> bool {
++    if (s3.find(k))
++      return true;
++    s3.insert(k, k);
++    return false;
++  };
++  auto access_frozen = [&](int k) -> bool {
++    if (frozen.find(k) != frozen.end())
++      return true;
++    if (frozen.size() < 64)
++      frozen.emplace(k, k);
++    return false;
++  };
++
++  // Phase 1: startup/loading screen shaders (never used in gameplay).
++  for (int k = 0; k < 100; ++k) {
++    access_s3(k);
++    access_frozen(k);
++  }
++
++  // Phase 2: gameplay hot set (40 shaders) + one-shot streaming noise (10 per round).
++  int s3_hits = 0, frozen_hits = 0;
++  int noise_key = 10000;
++  for (int round = 0; round < 30; ++round) {
++    for (int h = 1000; h < 1040; ++h) {
++      s3_hits += access_s3(h);
++      frozen_hits += access_frozen(h);
++    }
++    for (int n = 0; n < 10; ++n) {
++      access_s3(noise_key);
++      access_frozen(noise_key);
++      noise_key++;
++    }
++  }
++
++  // Frozen cache gets 0 hits after startup fills it; S3-FIFO retains the 40 hot shaders!
++  assert(frozen_hits == 0);
++  assert(s3_hits >= 40 * 25); // > 83% hit rate across the 30 rounds
++}
++
++int
++main() {
++  test_small_filters_one_hit_wonders();
++  test_ghost_promotes_directly_to_main();
++  test_main_reinsertion_and_no_ghost_on_main_eviction();
++  test_byte_budget_and_oversize_rejection();
++  test_in_use_pinning_preserves_references();
++  test_weak_active_plus_s3fifo_hot_hybrid();
++  test_concurrent_shared_reads_and_writes();
++  test_scan_resistance_vs_freeze_and_fifo();
++  std::puts("host_s3fifo: all tests passed");
++  return 0;
++}
