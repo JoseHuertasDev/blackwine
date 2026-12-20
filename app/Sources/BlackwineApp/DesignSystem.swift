@@ -497,7 +497,7 @@ struct BWSheetChromeBar<Content: View>: View {
     var body: some View {
         content()
             .background {
-                if reduceTransparency {
+                if reduceTransparency || edge == .bottom {
                     BWTheme.obsidianElevated
                 } else {
                     Rectangle()
