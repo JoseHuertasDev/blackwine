@@ -19,6 +19,18 @@ import Testing
         #expect(game.phase == .unconfirmed)
     }
 
+    @Test func shortGameStillNeedsTenSecondsOfConfirmedAbsence() {
+        var game = SteamGameSession()
+        game.observe([], elapsed: .seconds(3), steamReportedExit: true)
+        game.observe(nil, elapsed: .seconds(13), steamReportedExit: true)
+        #expect(game.phase == .opening)
+        game.observe([], elapsed: .seconds(14), steamReportedExit: true)
+        game.observe([], elapsed: .seconds(23), steamReportedExit: true)
+        #expect(game.phase == .opening)
+        game.observe([], elapsed: .seconds(24), steamReportedExit: true)
+        #expect(game.phase == .ended)
+    }
+
     @Test func stableIdentityRequiredBeforeQuitAndAcrossLauncherTransitions() {
         var game = SteamGameSession()
         game.observe([first], elapsed: .seconds(1))
