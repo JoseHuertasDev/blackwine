@@ -862,13 +862,13 @@ index 0000000..772dfcd
 +
 +} // namespace mullion
 diff --git a/tests/host/meson.build b/tests/host/meson.build
-index c26cec3..133ca84 100644
+index 446fc469..7cae82f9 100644
 --- a/tests/host/meson.build
 +++ b/tests/host/meson.build
-@@ -197,3 +197,6 @@ test('host_thunk32_args', find_program('python3', native : true),
- # the router's rules, every one of them, without a GPU or a Windows: the policy takes its input as an argument, so
- # precedence, the environment and the 32-bit rule are all reachable here
+@@ -202,3 +202,6 @@ test('host_thunk32_args', find_program('python3', native : true),
  test('host_router', executable('host_router', 'router.cpp', override_options : ['cpp_std=c++20'], native : true), suite : 'host')
+ # S3-FIFO bounded cache policy: small/main/ghost queues, byte budgets, in-use pinning and concurrent read hits
+ test('host_s3fifo', executable('host_s3fifo', 's3fifo.cpp', override_options : ['cpp_std=c++20'], native : true), suite : 'host')
 +# virtual-texture tile page table: partial residency, differential UpdateTileMappings and CopyTileMappings
 +test('host_tile_table', executable('host_tile_table', 'tile_table.cpp', override_options : ['cpp_std=c++20'], native : true),
 +     suite : 'host')
