@@ -27,7 +27,7 @@ python3 -m unittest tools/perf/bandwidth/test_bandwidth.py
 
 El runner compila `bw_bench.mm` en un directorio temporal privado que se elimina automáticamente al salir (sin artefactos persistentes en disco).
 
-## Conexión con Mullion (`patches/mullion/07-bandwidth.patch`)
+## Conexión con Mullion
 
 - **`src/winemetal/unix/cpu_copy.h` + `_MTLBuffer_updateContents` (`winemetal_unix.c`)**:
   - Por defecto (`MULLION_CPU_COPY_PARALLEL_MIN_BYTES=auto` o sin definir), auto-calibra el cruce de `memcpy` vs `dispatch_apply` alineado a página **midiendo en runtime** con `mach_absolute_time()` sobre tamaños derivados de `L1d`/`L2` vía `sysctlbyname` (sin constantes ni umbrales inventados). Si el modo paralelo no gana en el hardware/carga actual, permanece en `memcpy` monohilo.

@@ -59,3 +59,9 @@ El orden lo dicta exclusivamente el bloque más grande en milisegundos de Fase 2
 
 - [x] Integrar el perfil de juegos para M1 a M3. Ver [resultados y límites de la beta 3](../estado/2026-12-20-metal3-fsr.md).
 - [ ] Comparar sesiones largas con caché caliente y validar el perfil en hardware M2 y M3.
+
+## Memoria y renderizado de la beta 7
+
+- [x] Integrar los [cambios de Wine, FEX y Mullion](../estado/v0.1.0-beta.7.md) en los forks y fijar sus revisiones en el manifiesto.
+- [x] Verificar los ocho casos de Mullion con [las pruebas de Metal](../../scripts/test-perf-metal.sh) y las [pruebas de ancho de banda](../../tools/perf/bandwidth/README.md).
+- [ ] Comparar la misma escena y calidad en beta 6 y beta 7 con caché fría y caliente. Registrar memoria máxima, tiempos de cuadro p95 y p99, y duración de la preparación de pipelines.

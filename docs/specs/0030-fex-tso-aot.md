@@ -53,7 +53,7 @@ static NTSTATUS FEXUnixLib_SetHardwareTSOControlHandler(void* _Args) {
 3. **Configuración:** fijar `FEX_TSOENABLED=1` en el lanzador de blackwine (o cambiar `Default` a `"true"` en `Config.json.in:605`). Verificar además que `ThreadInit` idempotente en hilo principal retorna `KERN_SUCCESS` (confirmado por Mach trap `thread_set_x86_64_compat(1)`).
 
 ### 1.4 Optimización `03-tso` (selección por proceso, estado TLS por pthread y fallback seguro)
-Parche acotado a `Source/Windows/` en [`patches/fex/03-tso.patch`](../../patches/fex/03-tso.patch) (contra FEX `c2e74d8290c9ac02ad54b53dc01737779a4bcb2b` en [`sources.lock`](../../sources.lock)), sin cambios en el backend `FEXCore`:
+La [activación de TSO por hilo](https://github.com/JoseHuertasDev/MetalSharp-Wine/commit/6efed33899fd3e639dcfe21289c057f330d1b782) se implementó en el puente Windows de FEX.
 
 - **Fuentes primarias verificadas** *(nota: el paper arXiv:2401 corresponde a GMLake para fragmentación de memoria GPU en entrenamiento DNN, no a Hardware TSO)*:
   - **Apple Silicon Hardware TSO (`ACTLR_EL1` / `EnTSO`) y `PR_SET_MEM_MODEL`:** serie de parches LKML/Asahi Linux de Hector Martin (`prctl(PR_SET_MEM_MODEL, PR_SET_MEM_MODEL_TSO)`).
