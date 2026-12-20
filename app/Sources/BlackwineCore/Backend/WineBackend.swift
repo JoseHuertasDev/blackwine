@@ -599,6 +599,11 @@ public struct WineBackend: Sendable {
                 app.environment["ALLOY_FRAMEGEN"] == "1" ||
                 ProcessInfo.processInfo.environment["BLACKWINE_ENABLE_FRAMEGEN"] == "1"
             let wantsFrameGen = !frameGenDebugDisabled && frameGenOptIn
+            // Pace immediate presents only. Frame generation supplies its own cadence.
+            // Per-app environment overrides are applied below.
+            if preM4, app.kind == .game, runtime.hasDXMTD3D12, !wantsFrameGen {
+                env["MULLION_FRAME_PACING"] = "1"
+            }
             if wantsFrameGen {
                 if runtime.hasAlloyFrameGen {
                     let fgPath = runtime.alloyFrameGenDylib.path

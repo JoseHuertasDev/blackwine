@@ -1153,6 +1153,7 @@ struct BlackwineCoreTests {
             #expect(cmd.environment["MULLION_D3D12_SIMD_SPHERE_BOUNDS"] == "1")
             #expect(cmd.environment["MULLION_D3D12_UNIFORM_CASES"] == "1")
             #expect(cmd.environment["MULLION_D3D12_INTERVAL_BOUNDS"] == "1")
+            #expect(cmd.environment["MULLION_FRAME_PACING"] == "1")
             #expect(cmd.environment["WINEDLLOVERRIDES"]?.contains("amd_fidelityfx_dx12=b") == true)
             #expect(cmd.environment["ALLOY_FRAMEGEN"] == nil)
             #expect(cmd.environment["DYLD_INSERT_LIBRARIES"] == nil)
@@ -1164,6 +1165,7 @@ struct BlackwineCoreTests {
         #expect(m4Cmd.environment["MULLION_D3D12_METAL4"] == "1")
         #expect(m4Cmd.environment["MULLION_AIRCONV_SKIP"] == nil)
         #expect(m4Cmd.environment["MULLION_D3D12_SINGLE_INSTANCE"] == nil)
+        #expect(m4Cmd.environment["MULLION_FRAME_PACING"] == nil)
         #expect(m4Cmd.environment["DXMT_TEMP_O2"] == nil)
         #expect(m4Cmd.environment["WINEDLLOVERRIDES"]?.contains("amd_fidelityfx_dx12=b") == true)
         #expect(m4Cmd.environment["ALLOY_FRAMEGEN"] == nil)
@@ -1188,6 +1190,18 @@ struct BlackwineCoreTests {
         let optInCmd = try m4Backend.launchCommand(for: optInGame, prefix: prefix, runtime: runtime, logLevel: .standard)
         #expect(optInCmd.environment["ALLOY_FRAMEGEN"] == "1")
         #expect(optInCmd.environment["DYLD_INSERT_LIBRARIES"] == runtime.alloyFrameGenDylib.path)
+
+        let m1Backend = WineBackend(hostSilicon: .m1)
+        let generated = try m1Backend.launchCommand(for: optInGame, prefix: prefix, runtime: runtime, logLevel: .standard)
+        #expect(generated.environment["MULLION_FRAME_PACING"] == nil)
+        var lowLatency = app
+        lowLatency.environment["MULLION_FRAME_PACING"] = "0"
+        let direct = try m1Backend.launchCommand(for: lowLatency, prefix: prefix, runtime: runtime, logLevel: .standard)
+        #expect(direct.environment["MULLION_FRAME_PACING"] == "0")
+        var utility = app
+        utility.kind = .application
+        let nonGame = try m1Backend.launchCommand(for: utility, prefix: prefix, runtime: runtime, logLevel: .standard)
+        #expect(nonGame.environment["MULLION_FRAME_PACING"] == nil)
 
         // Debug opt-out overrides opt-in cleanly
         var debugDisabledGame = optInGame

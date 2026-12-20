@@ -65,3 +65,9 @@ El orden lo dicta exclusivamente el bloque más grande en milisegundos de Fase 2
 - [x] Integrar los [cambios de Wine, FEX y Mullion](../estado/v0.1.0-beta.7.md) en los forks y fijar sus revisiones en el manifiesto.
 - [x] Verificar los ocho casos de Mullion con [las pruebas de Metal](../../scripts/test-perf-metal.sh) y las [pruebas de ancho de banda](../../tools/perf/bandwidth/README.md).
 - [ ] Comparar la misma escena y calidad en beta 6 y beta 7 con caché fría y caliente. Registrar memoria máxima, tiempos de cuadro p95 y p99, y duración de la preparación de pipelines.
+
+## Teselación y presentación en Metal
+
+- [x] Limitar la acumulación de trabajo en los pases de teselación grandes y agrupar parches triangulares pequeños compatibles. Ver [las mediciones en M1](../estado/2026-12-20-teselacion.md).
+- [x] Activar la presentación espaciada en el perfil de juegos de M1 a M3, con anulación por aplicación.
+- [ ] Comparar la respuesta de los controles, los intervalos entre cuadros y la estabilidad durante sesiones largas con y sin la espera adicional.
