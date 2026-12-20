@@ -119,20 +119,20 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
         }
         isTerminating = true
         let snap = launchBox.snapshot()
-        Task.detached(priority: .userInitiated) { [weak self] in
-            if let prefix = snap.prefix, let runtime = snap.runtime, let backend = snap.backend {
-                let endSession = LaunchSession(command: backend.endSessionCommand(prefix: prefix, runtime: runtime))
-                try? endSession.start()
-                endSession.waitUntilExit(timeout: 3.0)
-            }
-            _ = snap.session?.stop(grace: 2.0)
-            if let prefix = snap.prefix, let runtime = snap.runtime, let backend = snap.backend {
-                backend.cleanupOrphanedPrefixProcessesIfIdle(prefix: prefix, runtime: runtime)
-            }
-            await MainActor.run {
-                self?.hasWineExited = true
-                sender.reply(toApplicationShouldTerminate: true)
-            }
+        Task { @MainActor [weak self] in
+            await Task.detached(priority: .userInitiated) {
+                if let prefix = snap.prefix, let runtime = snap.runtime, let backend = snap.backend {
+                    let endSession = LaunchSession(command: backend.endSessionCommand(prefix: prefix, runtime: runtime))
+                    try? endSession.start()
+                    endSession.waitUntilExit(timeout: 3.0)
+                }
+                _ = snap.session?.stop(grace: 2.0)
+                if let prefix = snap.prefix, let runtime = snap.runtime, let backend = snap.backend {
+                    backend.cleanupOrphanedPrefixProcessesIfIdle(prefix: prefix, runtime: runtime)
+                }
+            }.value
+            self?.hasWineExited = true
+            sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
     }
