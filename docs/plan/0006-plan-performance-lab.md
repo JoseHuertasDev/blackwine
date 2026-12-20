@@ -57,5 +57,5 @@ El orden lo dicta exclusivamente el bloque más grande en milisegundos de Fase 2
 
 ## Seguimiento de Metal 3
 
-- [x] Integrar el perfil de juegos para M1 a M3 y validar FSR en Spider-Man Remastered sobre M1. Ver [resultados y límites de la beta 3](../estado/2026-12-20-metal3-fsr.md).
+- [x] Integrar el perfil de juegos para M1 a M3. Ver [resultados y límites de la beta 3](../estado/2026-12-20-metal3-fsr.md).
 - [ ] Comparar sesiones largas con caché caliente y validar el perfil en hardware M2 y M3.

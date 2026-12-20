@@ -1088,7 +1088,7 @@ struct BlackwineCoreTests {
         #expect(AppleSiliconGeneration.m4OrNewer.usesPreM4Tuning == false)
     }
 
-    @Test("WineBackend applies M1/M2/M3 defaults, FSR 3.1 DLL selection, and Alloy FrameGen")
+    @Test("WineBackend applies M1/M2/M3 defaults, MetalFX FSR 3.1 builtin override, and Alloy FrameGen")
     func preM4DefaultsAndAlloyFrameGen() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("bw-m1-\(UUID().uuidString)", isDirectory: true)
         let prefixDir = tmp.appendingPathComponent("prefix", isDirectory: true)
@@ -1151,26 +1151,10 @@ struct BlackwineCoreTests {
             #expect(cmd.environment["MULLION_D3D12_SIMD_SPHERE_BOUNDS"] == "1")
             #expect(cmd.environment["MULLION_D3D12_UNIFORM_CASES"] == "1")
             #expect(cmd.environment["MULLION_D3D12_INTERVAL_BOUNDS"] == "1")
-
             #expect(cmd.environment["WINEDLLOVERRIDES"]?.contains("amd_fidelityfx_dx12=b") == true)
             #expect(cmd.environment["ALLOY_FRAMEGEN"] == nil)
             #expect(cmd.environment["DYLD_INSERT_LIBRARIES"] == nil)
         }
-
-        let dll = gameDir.appendingPathComponent("amd_fidelityfx_dx12.dll")
-        pe[0x97] |= 0x20 // IMAGE_FILE_DLL
-        try pe.write(to: dll)
-        let m1 = WineBackend(hostSilicon: .m1)
-        let native = try m1.launchCommand(for: app, prefix: prefix, runtime: runtime)
-        #expect(native.environment["WINEDLLOVERRIDES"]?.contains("amd_fidelityfx_dx12=n") == true)
-        var custom = app
-        custom.environment["WINEDLLOVERRIDES"] = "other=b"
-        let merged = try m1.launchCommand(for: custom, prefix: prefix, runtime: runtime)
-        #expect(merged.environment["WINEDLLOVERRIDES"]?.contains("other=b") == true)
-        #expect(merged.environment["WINEDLLOVERRIDES"]?.contains("amd_fidelityfx_dx12=n") == true)
-        custom.environment["WINEDLLOVERRIDES"] = "amd_fidelityfx_dx12=b"
-        let forced = try m1.launchCommand(for: custom, prefix: prefix, runtime: runtime)
-        #expect(forced.environment["WINEDLLOVERRIDES"]?.contains("amd_fidelityfx_dx12=n") == false)
 
         let m4Backend = WineBackend(hostSilicon: .m4OrNewer)
         let m4Cmd = try m4Backend.launchCommand(for: app, prefix: prefix, runtime: runtime, logLevel: .standard)
