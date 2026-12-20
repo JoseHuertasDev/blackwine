@@ -54,3 +54,8 @@ El orden lo dicta exclusivamente el bloque más grande en milisegundos de Fase 2
 
 - Reemplazar heurísticas binarias por perfiles medidos por chip/RAM (M1–M3 Base vs Pro/Max vs M4+), retroalimentados por la telemetría productiva (`/v1/admin/perf`).
 - Mantener comparativas reproducibles (`analyze-session.py --compare`) frente a CrossOver / Alloy / MetalSharp y subir cada mejora probada en commits atómicos a nuestros forks pineados en [`sources.lock`](../../sources.lock).
+
+## Seguimiento de Metal 3
+
+- [x] Integrar el perfil de juegos para M1 a M3. Ver [resultados y límites de la beta 3](../estado/2026-12-20-metal3-fsr.md).
+- [ ] Comparar sesiones largas con caché caliente y validar el perfil en hardware M2 y M3.
