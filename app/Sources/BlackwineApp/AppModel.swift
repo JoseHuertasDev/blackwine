@@ -192,14 +192,27 @@ final class AppModel: ObservableObject {
     @Published var backgroundAppID: UUID?
     @Published var backgroundResult: String?
     @Published var preparingApps: Set<UUID> = []
-    @Published var steamHandoff: [UUID: String] = [:]
-    @Published var lastRequestedShortcut: [UUID: SteamShortcut] = [:]
+    struct SteamPlay: Hashable {
+        let clientID: UUID
+        let action: SteamLibrary.Action
+    }
+
+    private struct GameWatch: Sendable {
+        let target: SteamGameTarget?
+        let start = ContinuousClock.now
+        var session = SteamGameSession()
+        var task: Task<Void, Never>?
+        var lastFullCheck = ContinuousClock.now
+    }
+
+    private var watches: [SteamPlay: GameWatch] = [:]
+    @Published private(set) var steamGames: [SteamPlay: SteamGameSession.Phase] = [:]
     @Published var supportFeedback = false
     @Published var linkingSteam = false
 
     var hasWorkInProgress: Bool {
         isInstalling || linkingSteam || isDownloadingRuntime || !preparingApps.isEmpty ||
-            !steamRequests.isEmpty || tracker.hasActiveSessions
+            !steamRequests.isEmpty || !steamGames.isEmpty || tracker.hasActiveSessions
     }
 
     @Published var runtime: WineRuntime?
@@ -212,7 +225,28 @@ final class AppModel: ObservableObject {
 
     @Published var pendingEntry: PendingEntrySheet?
     @Published var pendingExistingEntry: PendingExistingEntry?
-    @Published var installProgressText: String?
+    @Published var installationName = ""
+    @Published var installationStarted = Date()
+    @Published var showInstallationDetails = false
+    var installProgressText: String? {
+        guard isInstalling else { return nil }
+        return (installStage ?? .preparing).message(name: installationName, language: resolvedLanguage)
+    }
+    var canShowInstaller: Bool {
+        installerPrefix != nil && (installStage == .installing || installStage == .checking)
+    }
+
+    private func beginInstallation(_ name: String) {
+        backgroundResult = nil
+        installationName = name
+        installationStarted = Date()
+        showInstallationDetails = false
+        installStage = .preparing
+        installerPrefix = nil
+        autoStartedAppID = nil
+        isInstalling = true
+        lastInstalledApp = nil
+    }
     @Published var isInstalling: Bool = false
     @Published var lastInstalledApp: WindowsApp?
     @Published var autoStartedAppID: UUID?
@@ -346,9 +380,96 @@ final class AppModel: ObservableObject {
         apps.filter { $0.isSteamClient && $0.prefixID != nil && $0.steamShortcut == nil }
     }
 
+    func steamPlay(for app: WindowsApp) -> SteamPlay? {
+        if let link = app.steamShortcut { return SteamPlay(clientID: link.clientID, action: .shortcut(link)) }
+        guard app.detectedStore == .steam, let prefix = app.prefixID,
+              let client = steamClients.first(where: { $0.prefixID == prefix }),
+              let id = UInt32(app.notes.dropFirst("store:steam:".count)), id > 0 else { return nil }
+        return SteamPlay(clientID: client.id, action: .play(id))
+    }
+
     func sendingSteamShortcut(for app: WindowsApp) -> Bool {
-        guard let link = app.steamShortcut else { return false }
-        return steamRequests[link.clientID] == .shortcut(link)
+        guard let play = steamPlay(for: app) else { return false }
+        return steamRequests[play.clientID] == play.action || steamGames[play] != nil
+    }
+
+    func hasDelegatedGame(_ clientID: UUID) -> Bool {
+        steamGames.keys.contains { $0.clientID == clientID } || steamRequests[clientID] != nil
+    }
+
+    private func watchGame(_ play: SteamPlay, target: SteamGameTarget?) {
+        steamGames[play] = .opening
+        var watch = GameWatch(target: target)
+        watch.task = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let prior = self?.watches[play] else { return }
+                // Most of a play session only needs one PID lookup. Recheck the
+                // whole prefix on transitions, periodically and before any quit.
+                let (sample, fullCheck) = await Task.detached(priority: .utility) {
+                    if case .running(let identity) = prior.session.phase,
+                       prior.lastFullCheck.duration(to: .now) < .seconds(15),
+                       target?.stillMatches(identity) == true {
+                        return (Optional([identity]), false)
+                    }
+                    return (target?.candidates(), true)
+                }.value
+                guard !Task.isCancelled, let self, var current = self.watches[play] else { return }
+                if fullCheck { current.lastFullCheck = .now }
+                let elapsed = current.start.duration(to: .now)
+                current.session.observe(sample, elapsed: elapsed)
+                self.watches[play] = current
+                let next = current.session.phase
+                if next == .ended {
+                    self.clearGame(play)
+                    return
+                }
+                if self.steamGames[play] != next { self.steamGames[play] = next }
+                if next == .unconfirmed { return }
+                try? await Task.sleep(for: next == .opening ? .seconds(1) : .seconds(3))
+            }
+        }
+        watches[play] = watch
+    }
+
+    private func clearGame(_ play: SteamPlay) {
+        watches.removeValue(forKey: play)?.task?.cancel()
+        steamGames[play] = nil
+    }
+
+    func reviewGame(_ play: SteamPlay) {
+        guard let phase = steamGames[play], let client = library.app(id: play.clientID) else { return }
+        let dialog = NSAlert()
+        dialog.addButton(withTitle: t(en: "Cancel", es: "Cancelar"))
+        if case .running(let identity) = phase, let target = watches[play]?.target {
+            dialog.messageText = t(en: "Quit \(identity.name)?", es: "¿Cerrar \(identity.name)?")
+            dialog.informativeText = t(en: "Save first. Only this game process will be asked to quit. Steam will stay open.",
+                                       es: "Guardá la partida primero. Se pedirá el cierre solo a este proceso. Steam seguirá abierto.")
+            dialog.addButton(withTitle: t(en: "Quit Game", es: "Cerrar juego"))
+            guard dialog.runModal() == .alertSecondButtonReturn, steamGames[play] == phase else { return }
+            Task {
+                let matches = await Task.detached(priority: .userInitiated) { target.candidates() }.value
+                guard steamGames[play] == phase, var watch = watches[play],
+                      matches == [identity], let owner = NSRunningApplication(processIdentifier: identity.pid),
+                      !owner.isTerminated, target.stillMatches(identity), owner.terminate() else {
+                    alert = UserAlert(title: t(en: "Could not request quit", es: "No se pudo pedir el cierre"),
+                                      message: t(en: "Check the game in Steam and use Stop if needed.",
+                                                 es: "Revisá el juego en Steam y usá Detener si hace falta."))
+                    return
+                }
+                watch.session.requestedQuit(at: watch.start.duration(to: .now))
+                watches[play] = watch
+                steamGames[play] = watch.session.phase
+            }
+        } else if phase == .unconfirmed || phase == .ambiguous {
+            dialog.messageText = t(en: "Check the game in Steam", es: "Revisá el juego en Steam")
+            dialog.informativeText = t(en: "A single game process could not be confirmed. Use Stop in Steam. Reset Play only if the game has closed.",
+                                       es: "No se pudo identificar un único proceso. Usá Detener en Steam. Restablecé Jugar solo si el juego ya se cerró.")
+            dialog.addButton(withTitle: t(en: "Show Steam", es: "Mostrar Steam"))
+            dialog.addButton(withTitle: t(en: "Reset Play", es: "Restablecer Jugar"))
+            let result = dialog.runModal()
+            if result == .alertSecondButtonReturn { steamRequest(.showClient, client: client) }
+            if result == .alertThirdButtonReturn, steamGames[play] == phase { clearGame(play) }
+        }
     }
 
     var filteredApps: [WindowsApp] {
@@ -735,16 +856,7 @@ final class AppModel: ObservableObject {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let effectiveName = trimmed.isEmpty ? folder.lastPathComponent : trimmed
 
-        backgroundResult = nil
-        installStage = nil
-        installerPrefix = nil
-        autoStartedAppID = nil
-        isInstalling = true
-        lastInstalledApp = nil
-        installProgressText = t(
-            en: "Setting up \(effectiveName)…",
-            es: "Preparando \(effectiveName)…"
-        )
+        beginInstallation(effectiveName)
 
         let backend = self.backend
         let prefixManager = self.prefixManager
@@ -759,11 +871,15 @@ final class AppModel: ObservableObject {
             do {
                 let prefix = try prefixManager.createPrefix(name: effectiveName, runtimeID: runtime.id)
                 try await backend.ensurePrefixReady(prefix, runtime: runtime, stopServicesAfterInit: true) { cmd, stepName in
+                    if stepName.hasPrefix("mono-") {
+                        await MainActor.run { [weak self] in self?.installStage = .components }
+                    }
                     let session = try tracker.launch(id: prefix.id, name: stepName, command: cmd)
                     return await session.waitForExit()
                 }
                 PrefixManager.ensureFontSmoothingDefaults(in: prefix)
 
+                await MainActor.run { [weak self] in self?.installStage = .adding }
                 var newApp = WindowsApp(
                     name: effectiveName,
                     kind: kind,
@@ -808,7 +924,7 @@ final class AppModel: ObservableObject {
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.isInstalling = false
-                    self.installProgressText = nil
+                    self.installStage = nil
                     self.alert = UserAlert(
                         title: self.t(en: "Could not add \(effectiveName)", es: "No se pudo agregar \(effectiveName)"),
                         message: error.localizedDescription
@@ -837,15 +953,7 @@ final class AppModel: ObservableObject {
         }
         guard !isInstalling else { return }
 
-        backgroundResult = nil
-        installStage = nil
-        installerPrefix = nil
-        autoStartedAppID = nil
-        isInstalling = true
-        lastInstalledApp = nil
-        installProgressText = asInstaller
-            ? t(en: "Setting up installer for \(name)…", es: "Preparando instalador para \(name)…")
-            : t(en: "Preparing \(name)…", es: "Preparando \(name)…")
+        beginInstallation(name)
 
         let backend = self.backend
         let prefixManager = self.prefixManager
@@ -861,6 +969,9 @@ final class AppModel: ObservableObject {
                 if asInstaller {
                     let prefix = try prefixManager.createPrefix(name: name, runtimeID: runtime.id)
                     try await backend.ensurePrefixReady(prefix, runtime: runtime, stopServicesAfterInit: true) { cmd, stepName in
+                        if stepName.hasPrefix("mono-") {
+                            await MainActor.run { [weak self] in self?.installStage = .components }
+                        }
                         let session = try tracker.launch(id: prefix.id, name: stepName, command: cmd)
                         return await session.waitForExit()
                     }
@@ -879,7 +990,6 @@ final class AppModel: ObservableObject {
                             await MainActor.run { [weak self] in
                                 self?.installerPrefix = prefix
                                 self?.installStage = stage
-                                self?.installProgressText = stage.message(name: name, language: lang)
                             }
                         },
                         prepareIcon: { newApp in
@@ -918,10 +1028,14 @@ final class AppModel: ObservableObject {
                 } else {
                     let prefix = try prefixManager.sharedPortablePrefix(runtimeID: runtime.id)
                     try await backend.ensurePrefixReady(prefix, runtime: runtime) { cmd, stepName in
+                        if stepName.hasPrefix("mono-") {
+                            await MainActor.run { [weak self] in self?.installStage = .components }
+                        }
                         let session = try tracker.launch(id: prefix.id, name: stepName, command: cmd)
                         return await session.waitForExit()
                     }
 
+                    await MainActor.run { [weak self] in self?.installStage = .adding }
                     var portableApp = WindowsApp(
                         name: name,
                         kind: AppInstaller.detectKind(executableURL: url),
@@ -954,7 +1068,7 @@ final class AppModel: ObservableObject {
                         self.selectedAppID = addedApp.id
                         self.lastInstalledApp = addedApp
                         self.isInstalling = false
-                        self.installProgressText = nil
+                        self.installStage = nil
                         self.pendingEntry = nil
                         self.launch(addedApp)
                     }
@@ -963,7 +1077,7 @@ final class AppModel: ObservableObject {
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.isInstalling = false
-                    self.installProgressText = nil
+                    self.installStage = nil
                     self.alert = UserAlert(
                         title: self.t(en: "Could not complete", es: "No se pudo completar"),
                         message: error.localizedDescription
@@ -1045,6 +1159,11 @@ final class AppModel: ObservableObject {
     }
 
     func installationReceipt(_ app: WindowsApp, wantedShortcut: Bool) -> String {
+        if app.steamShortcut != nil {
+            let linked = t(en: "\(app.name) added to Library and linked to Steam.", es: "Se agregó \(app.name) a Biblioteca y se vinculó con Steam.")
+            return wantedShortcut && app.shortcutAppPath == nil
+                ? linked + t(en: " Couldn't create the Mac shortcut.", es: " No se pudo crear el acceso de Mac.") : linked
+        }
         if wantedShortcut && app.shortcutAppPath == nil {
             return t(en: "\(app.name) added. Couldn't create the Mac shortcut.",
                      es: "\(app.name) se agregó. No se pudo crear el acceso de Mac.")
@@ -1059,7 +1178,6 @@ final class AppModel: ObservableObject {
     private func finishRegistration(_ app: WindowsApp, wantedShortcut: Bool) {
         apps = library.apps
         isInstalling = false
-        installProgressText = nil
         installerPrefix = nil
         installStage = nil
         if pendingEntry == nil && pendingExistingEntry == nil {
@@ -1117,7 +1235,8 @@ final class AppModel: ObservableObject {
     }
 
     func steamRequest(_ action: SteamLibrary.Action, client: WindowsApp) {
-        guard steamRequests[client.id] == nil,
+        let play = SteamPlay(clientID: client.id, action: action)
+        guard steamGames[play] == nil, steamRequests[client.id] == nil,
               steamOpenings[client.id] == nil || steamOpenings[client.id] == .unconfirmed else {
             showToast(t(en: "Waiting for Steam…", es: "Esperando a Steam…"))
             return
@@ -1139,20 +1258,26 @@ final class AppModel: ObservableObject {
         #if STEAM_LAB
         let mode = steamLabMode
         #endif
-        steamHandoff[client.id] = nil
-        lastRequestedShortcut[client.id] = nil
         steamRequests[client.id] = action
         Task { [weak self] in
             defer { self?.steamRequests[client.id] = nil }
             do {
-                let result = try await Task.detached(priority: .userInitiated) {
+                let (result, target, alreadyActive) = try await Task.detached(priority: .userInitiated) {
                     #if STEAM_LAB
                     var command = try source.command(for: action, backend: backend, runtime: runtime, logLevel: level)
                     mode.apply(to: &command, app: client, extraFiles: [])
                     #else
                     let command = try source.command(for: action, backend: backend, runtime: runtime, logLevel: level)
                     #endif
-                    return try await SteamLibrary.send(command)
+                    let target = source.gameTarget(for: action)
+                    let candidates = target?.candidates()
+                    if target != nil && candidates == nil {
+                        throw BlackwineError.launchFailed(L10n.t(en: "Could not check running games. Try again.",
+                                                                  es: "No se pudieron comprobar los juegos activos. Reintentá."))
+                    }
+                    let active = candidates?.isEmpty == false
+                    let result = active ? LaunchState.exited(code: 0) : try await SteamLibrary.send(command)
+                    return (result, target, active)
                 }.value
                 guard let self else { return }
                 guard result == .exited(code: 0) else { throw BlackwineError.launchFailed(result.summary) }
@@ -1160,11 +1285,11 @@ final class AppModel: ObservableObject {
                 case .install:
                     self.showToast(self.t(en: "Confirm the installation in Steam.", es: "Confirmá la instalación en Steam."))
                 case .play, .shortcut:
-                    let text = self.t(en: "Sent to Steam. Game window not confirmed.",
-                                      es: "Solicitud enviada a Steam. La ventana del juego aún no se confirmó.")
-                    self.steamHandoff[client.id] = text
+                    self.watchGame(play, target: target)
+                    if alreadyActive {
+                        self.showToast(self.t(en: "Game process already active", es: "El proceso del juego ya está activo"))
+                    }
                     if case .shortcut(let link) = action {
-                        self.lastRequestedShortcut[client.id] = link
                         if var game = self.apps.first(where: { $0.steamShortcut == link }) {
                             game.lastOpened = Date()
                             self.updateApp(game)
@@ -1172,7 +1297,6 @@ final class AppModel: ObservableObject {
                     }
                 case .showClient, .downloads: break
                 }
-                try? await Task.sleep(for: .seconds(2))
             } catch {
                 guard let self else { return }
                 self.alert = UserAlert(title: self.t(en: "Could not contact Steam", es: "No se pudo abrir Steam"),
@@ -1182,6 +1306,11 @@ final class AppModel: ObservableObject {
     }
 
     func launch(_ app: WindowsApp, extraFiles: [URL] = []) {
+        if extraFiles.isEmpty, app.detectedStore == .steam, let play = steamPlay(for: app),
+           let client = library.app(id: play.clientID) {
+            steamRequest(play.action, client: client)
+            return
+        }
         if let shortcut = (library.app(id: app.id) ?? app).steamShortcut {
             guard extraFiles.isEmpty, let client = library.app(id: shortcut.clientID) else {
                 alert = UserAlert(title: t(en: "Cannot open with Steam", es: "No se pudo abrir con Steam"),
@@ -1224,7 +1353,7 @@ final class AppModel: ObservableObject {
         }
 
         preparingApps.insert(app.id)
-        if app.detectedStore == nil && extraFiles.isEmpty {
+        if app.isSteamClient && extraFiles.isEmpty {
             steamOpenings[app.id] = .preparing
         }
         #if STEAM_LAB
@@ -1321,6 +1450,7 @@ final class AppModel: ObservableObject {
                 }
                 monitor.attachSampler(sampler)
 
+                let managedHost = cmd.environment["BLACKWINE_HOST_MANAGED"] == "1"
                 _ = try tracker.launch(
                     id: app.id,
                     name: app.name,
@@ -1335,7 +1465,7 @@ final class AppModel: ObservableObject {
                             self.logsByApp[app.id] = list
                         }
                     },
-                    onStateChange: { [weak self] newState in
+                    onSessionState: { [weak self] newState, requestedStop in
                         Task { @MainActor [weak self] in
                             guard let self else { return }
                             self.preparingApps.remove(app.id)
@@ -1363,6 +1493,8 @@ final class AppModel: ObservableObject {
                                     let analysis = CrashAnalyzer.analyze(
                                         logText: snap.logText,
                                         launchState: newState,
+                                        stopWasRequested: requestedStop,
+                                        managedHost: managedHost,
                                         language: lang
                                     )
                                     guard let self else { return (analysis, 0) }
@@ -1441,6 +1573,7 @@ final class AppModel: ObservableObject {
     }
 
     func stop(_ app: WindowsApp) {
+        guard !sendingSteamShortcut(for: app), !hasDelegatedGame(app.id) else { return }
         guard let runtime,
               let pid = app.prefixID,
               let prefix = prefixManager.prefix(id: pid) else {
@@ -1468,6 +1601,7 @@ final class AppModel: ObservableObject {
         var prefixesToStop: [UUID: (prefix: WinePrefix, appIDs: [UUID])] = [:]
 
         for id in activeIDs {
+            if hasDelegatedGame(id) { continue }
             if let app = appsByID[id], let pid = app.prefixID, let prefix = prefixManager.prefix(id: pid) {
                 var entry = prefixesToStop[pid] ?? (prefix: prefix, appIDs: [])
                 entry.appIDs.append(id)
@@ -1550,6 +1684,7 @@ final class AppModel: ObservableObject {
         appIDs: [UUID],
         graceTimeout: TimeInterval = 5.0
     ) {
+        for id in appIDs { tracker.session(for: id)?.requestStop() }
         let prefixPath = prefix.path.path
         if !PrefixProcessInspector.processes(inPrefix: prefixPath).isEmpty {
             let endSession = LaunchSession(command: backend.endSessionCommand(prefix: prefix, runtime: runtime))
@@ -1654,7 +1789,7 @@ final class AppModel: ObservableObject {
               library.apps.filter({ $0.id == app.id }).count == 1,
               selectedApp?.id == app.id, !isInstalling, !linkingSteam,
               launchStates[app.id]?.isRunning != true, !sendingSteamShortcut(for: app),
-              steamRequests[app.id] == nil, !tracker.activeSessionIDs.contains(app.id),
+              !hasDelegatedGame(app.id), !tracker.activeSessionIDs.contains(app.id),
               !apps.contains(where: { $0.steamShortcut?.clientID == app.id }) else {
             alert = UserAlert(title: t(en: "Cannot remove yet", es: "Todavía no se puede quitar"),
                               message: t(en: "Check the selection, active tasks and games linked to this client.",

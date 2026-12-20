@@ -51,12 +51,30 @@ public enum CrashAnalyzer {
     public static func analyze(
         logText: String,
         launchState: LaunchState,
+        stopWasRequested: Bool = false,
+        managedHost: Bool = false,
         homePath: String = LogRedactor.homePath,
         username: String = NSUserName(),
         language: ResolvedLanguage? = nil
     ) -> CrashAnalysis {
         let redacted = LogRedactor.redact(logText, homePath: homePath, username: username)
         let redactedTail = String(redacted.suffix(maxTailChars))
+
+        // Only the signals used by the quit path are expected. Keep independent
+        // fault evidence (DLL, device loss, access violation, other signals).
+        let quitStatus: Bool
+        switch launchState {
+        case .terminatedBySignal(let signal): quitStatus = signal == SIGTERM || signal == SIGKILL
+        case .exited(let code): quitStatus = managedHost && (code == 128 + SIGTERM || code == 128 + SIGKILL)
+        default: quitStatus = false
+        }
+        if stopWasRequested && quitStatus {
+            let evidence = redacted.replacingOccurrences(
+                of: #"(?i)\bsignal\s+(9|15)\b"#, with: "", options: .regularExpression
+            )
+            return analyze(logText: evidence, launchState: .exited(code: 0),
+                           homePath: homePath, username: username, language: language)
+        }
 
         let detectedModule = extractMissingDLL(in: redacted)
         let detectedCode = extractExceptionCode(in: redacted, launchState: launchState)

@@ -60,6 +60,20 @@ public final class LaunchSession: @unchecked Sendable {
     private var _lines: [LogLine] = []
     private var _state: LaunchState = .idle
     private var isFinished = false
+    private var requestedStop = false
+
+    /// Mark the actual session before Wine can exit during end-session processing.
+    /// A later click while draining output cannot reclassify an earlier failure.
+    @discardableResult
+    public func requestStop() -> Bool {
+        lock.withLock {
+            guard _state.isRunning, !isFinished, rootResult == .idle || rootResult == .exited(code: 0) else { return false }
+            requestedStop = true
+            return true
+        }
+    }
+
+    public var stopWasRequested: Bool { lock.withLock { requestedStop } }
     private var nextID = 0
     private var partial: [LogLine.Stream: String] = [:]
     private let process = Process()
@@ -164,6 +178,7 @@ public final class LaunchSession: @unchecked Sendable {
 
     @discardableResult
     public func stop(grace: TimeInterval = 3) -> Bool {
+        requestStop()
         if process.isRunning {
             append(.blackwine, "[blackwine] Deteniendo aplicación…")
             process.terminate()
@@ -310,6 +325,7 @@ public final class LaunchSession: @unchecked Sendable {
 
     private func setState(_ state: LaunchState) {
         let cb: (@Sendable (LaunchState) -> Void)? = lock.withLock {
+            if state.isRunning && isFinished { return nil }
             _state = state
             return _onStateChange
         }
@@ -345,6 +361,7 @@ public final class ProcessTracker: @unchecked Sendable {
         name: String,
         command: LaunchCommand,
         onLine: (@Sendable (LogLine) -> Void)? = nil,
+        onSessionState: (@Sendable (LaunchState, Bool) -> Void)? = nil,
         onStateChange: (@Sendable (LaunchState) -> Void)? = nil
     ) throws -> LaunchSession {
         if let existing = session(for: id), existing.state.isRunning {
@@ -356,7 +373,10 @@ public final class ProcessTracker: @unchecked Sendable {
         let logURL = logsDirectory.appendingPathComponent("\(PrefixManager.slug(name))-\(formatter.string(from: Date())).log")
         let session = LaunchSession(command: command, logFile: logURL)
         session.onLine = onLine
-        session.onStateChange = onStateChange
+        session.onStateChange = { [weak session] state in
+            onStateChange?(state)
+            onSessionState?(state, session?.stopWasRequested == true)
+        }
         lock.withLock { sessions[id] = session }
         try session.start()
         return session

@@ -479,12 +479,14 @@ struct BlackwineCoreTests {
             folder: tmp,
             executableRelativePath: "steam.exe"
         )
+        // Supply a disposable host input explicitly so the test never discovers
+        // an installed BlackWine or depends on a development fallback script.
         let generated = try MacAppShortcutGenerator.generate(
             for: gameApp,
             in: tmp.appendingPathComponent("Apps", isDirectory: true),
             iconCacheDirectory: tmp.appendingPathComponent("Icons", isDirectory: true),
             fallbackICNSURL: nil,
-            blackwineExecutablePath: "/Applications/blackwine.app/Contents/MacOS/blackwinectl"
+            hostExecutablePath: "/usr/bin/true"
         )
         let plistData = try Data(contentsOf: generated.appBundleURL.appendingPathComponent("Contents/Info.plist"))
         let plist = try PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any]

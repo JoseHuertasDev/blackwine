@@ -14,7 +14,7 @@ La espera devuelve un único candidato al flujo existente de alta. Ni el cierre 
 
 El sondeo no permite conocer el código de salida de un hijo independiente. Puede perder un proceso inaccesible, sin WINEPREFIX o iniciado tras un intervalo inactivo de cinco segundos. Un instalador que devuelve cero tras cancelar y deja archivos válidos puede parecer exitoso. Los códigos especiales de reinicio no se interpretan como éxito. Si Wine no devuelve el control, falta el acceso directo, no se reconoce la ruta o queda otro proceso desconocido, la espera puede durar hasta que se cierre el cliente. No hay un tiempo máximo que fuerce el éxito.
 
-La indicación de cliente abierto corresponde al instante del alta. No transfiere la sesión a Biblioteca ni comprueba si ya se ve una ventana. La cancelación corresponde al instalador de Windows. «Seguir en segundo plano» deja visible la actividad en Biblioteca. «Mostrar instalador» intenta activar la ventana del prefijo. Volver a Biblioteca antes del alta no indica que haya terminado la instalación.
+La indicación de cliente abierto corresponde al instante del alta. No transfiere la sesión a Biblioteca ni comprueba si ya se ve una ventana. La cancelación corresponde al instalador de Windows. «Seguir en segundo plano» deja visible la actividad en Biblioteca. La tarjeta y la barra muestran la etapa actual y permiten desplegar detalles. El reloj mide tiempo transcurrido. No se estima el porcentaje ni el tiempo restante. «Mostrar instalador» intenta activar una ventana del prefijo durante la instalación y la verificación. Volver a Biblioteca antes del alta no indica que haya terminado la instalación.
 
 ## Pruebas locales
 

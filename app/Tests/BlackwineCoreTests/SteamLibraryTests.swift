@@ -57,6 +57,18 @@ struct SteamLibraryTests {
         try Data(acf.utf8).write(to: location.appendingPathComponent("appmanifest_\(id).acf"))
     }
 
+    @Test func onlyInstalledManifestCanSupplyAGameFolder() throws {
+        try fixture { source, _ in
+            try manifest(source, flags: 256)
+            #expect(source.gameTarget(for: .play(7)) == nil)
+            try manifest(source, flags: 4)
+            let target = try #require(source.gameTarget(for: .play(7)))
+            #expect(target.installedFolder?.hasSuffix(#"\steamapps\common\Test"#) == true)
+            #expect(source.gameTarget(for: .install(7)) == nil)
+            #expect(source.gameTarget(for: .play(8)) == nil)
+        }
+    }
+
     @Test func formatsAndCorruptionAreIsolated() {
         for version in 40...42 {
             let file = metadata(version)

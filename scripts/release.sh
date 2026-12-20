@@ -191,10 +191,11 @@ ZIP="$DIST_DIR/$ZIP_NAME"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/bw-release-stage.XXXXXX")"
 ditto --norsrc --noextattr --noqtn --noacl "$APP_BUNDLE" "$STAGE/BlackWine.app"
 ln -s /Applications "$STAGE/Applications"
+python3 "$REPO_ROOT/scripts/dmg-layout.py" "$STAGE"
 
 echo "==> Creating $DMG (ULMO LZMA)..."
 rm -f "$DMG"
-hdiutil create -volname "BlackWine $VERSION" -srcfolder "$STAGE" -ov -format ULMO "$DMG" >/dev/null
+hdiutil create -volname "Drag BlackWine → Applications" -srcfolder "$STAGE" -ov -format ULMO "$DMG" >/dev/null
 if [[ -n "$SIGN_IDENTITY" ]]; then
   codesign --force --timestamp --sign "$SIGN_IDENTITY" "$DMG"
   codesign --verify --verbose=2 "$DMG"

@@ -52,6 +52,18 @@ struct SteamShortcutTests {
         try body(source, file, root)
     }
 
+    @Test func trackingUsesTheValidatedTargetWithoutPersistingThePath() throws {
+        try fixture([record()]) { source, file, _ in
+            let shortcut = try #require(source.shortcuts().entries.first)
+            let target = try #require(source.gameTarget(for: .shortcut(shortcut)))
+            #expect(target.executable == #"Z:\External Folder\Demo.exe"#)
+            let encoded = String(decoding: try JSONEncoder().encode(shortcut), as: UTF8.self)
+            #expect(!encoded.contains("External Folder"))
+            try vdf([record(target: #"Z:\Other\Demo.exe"#)]).write(to: file)
+            #expect(source.gameTarget(for: .shortcut(shortcut)) == nil)
+        }
+    }
+
     @Test func matchesOnlyFullPathAndPreservesDifferentLaunchOptions() throws {
         try fixture([record(), record(id: 0x80000002, target: #"Z:\external folder\DEMO.exe"#),
                      record(id: 0x80000003, target: #"Z:\Other\Demo.exe"#)]) { source, _, _ in

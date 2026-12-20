@@ -20,6 +20,14 @@ struct LibraryView: View {
 
     private func statusLabel(for app: WindowsApp) -> String {
         if model.preparingApps.contains(app.id) { return model.t(en: "Preparing…", es: "Preparando…") }
+        if let play = model.steamPlay(for: app), let phase = model.steamGames[play] {
+            switch phase {
+            case .running: return model.t(en: "Running", es: "En ejecución")
+            case .ambiguous, .unconfirmed: return model.t(en: "Check Steam", es: "Revisar Steam")
+            case .stopping: return model.t(en: "Closing…", es: "Cerrando…")
+            default: break
+            }
+        }
         if model.sendingSteamShortcut(for: app) { return model.t(en: "Opening…", es: "Abriendo…") }
         return switch model.steamOpenings[app.id] {
         case .preparing, .waiting: model.t(en: "Opening…", es: "Abriendo…")
@@ -50,7 +58,24 @@ struct LibraryView: View {
                         attentionBanner
                     }
 
-                    if model.filteredApps.isEmpty {
+                    if model.isInstalling {
+                        Button { model.showInstallationDetails.toggle() } label: {
+                            BWSurfaceCard {
+                                HStack(spacing: 12) {
+                                    ProgressView().controlSize(.small)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(model.installationName).font(.headline).lineLimit(1)
+                                        Text(model.installProgressText ?? "").font(.callout).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: model.showInstallationDetails ? "chevron.down" : "chevron.up")
+                                }.padding(16).contentShape(Rectangle())
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint(model.t(en: "Toggle details below", es: "Mostrar u ocultar detalles al pie"))
+                    }
+                    if model.filteredApps.isEmpty && !model.isInstalling {
                         if model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             emptyState.disabled(model.isInstalling)
                         } else {
@@ -91,6 +116,7 @@ struct LibraryView: View {
                     AppTile(app: app, opening: preparing ? .preparing : model.steamOpenings[app.id],
                             runningLabel: statusLabel(for: app),
                             openHelpText: app.isSteamClient ? model.t(en: "View games", es: "Ver juegos")
+                                : app.steamShortcut != nil ? model.t(en: "Play via Steam", es: "Jugar con Steam")
                                 : app.kind == .game ? model.t(en: "Play", es: "Jugar") : model.t(en: "Open", es: "Abrir"),
                             isSelected: model.selectedAppID == app.id,
                             isRunning: model.launchStates[app.id]?.isRunning == true,
@@ -328,17 +354,22 @@ private struct AppTile: View {
     var body: some View {
         VStack(spacing: 6) {
             selectableTile
-            Button {
-                onSelect()
-                onOpen()
-            } label: {
-                Label(isRunning && opening == nil && !app.isSteamClient ? model.t(en: "Show", es: "Mostrar") : openHelpText,
-                      systemImage: isRunning ? "macwindow" : app.isSteamClient ? "square.grid.2x2" : "play.fill")
-                    .lineLimit(1)
+            if let play = model.steamPlay(for: app), let phase = model.steamGames[play] {
+                SteamGameControl(play: play, phase: phase)
+            } else {
+                Button {
+                    onSelect()
+                    onOpen()
+                } label: {
+                    Label(isRunning && opening == nil && !app.isSteamClient ? model.t(en: "Show", es: "Mostrar") : openHelpText,
+                          systemImage: isRunning ? "macwindow" : app.isSteamClient ? "square.grid.2x2" : "play.fill")
+                        .lineLimit(1)
+                }
+                .buttonStyle(BWPressButtonStyle(variant: .secondary, fillsWidth: true, minHeight: 30))
+                .disabled((opening != nil && opening != .unconfirmed) || (!app.isSteamClient && !model.isSystemReady && !isRunning))
+                .focusable()
+                .accessibilityHint(app.name)
             }
-            .buttonStyle(BWPressButtonStyle(variant: .secondary, fillsWidth: true, minHeight: 30))
-            .disabled((opening != nil && opening != .unconfirmed) || (!app.isSteamClient && !model.isSystemReady && !isRunning))
-            .accessibilityHint(app.name)
         }
     }
 
@@ -507,10 +538,10 @@ struct LibraryActions: View {
                 .help(model.t(en: "Open the Steam Store in your browser", es: "Abrir la tienda de Steam en tu navegador"))
             }
             Menu {
-                Button(model.t(en: "From disk (folder or .exe)…", es: "Desde el disco (carpeta o .exe)…")) {
+                Button(model.t(en: "From disk · Already installed (folder or .exe)…", es: "Desde el disco · Ya instalado (carpeta o .exe)…")) {
                     model.openExistingGamePicker()
                 }
-                Button(model.t(en: "Run installer (.exe or .msi)…", es: "Ejecutar instalador (.exe o .msi)…")) {
+                Button(model.t(en: "New installation · Run setup .exe or .msi…", es: "Instalación nueva · Ejecutar instalador .exe o .msi…")) {
                     model.openInstallerPicker()
                 }
             } label: {

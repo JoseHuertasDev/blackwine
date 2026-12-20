@@ -93,6 +93,13 @@ struct SteamLaunchTests {
         #expect(TelemetryClient.configuredEndpoint(environment: ["BLACKWINE_TELEMETRY_URL": "https://example.com"]) == nil)
     }
 
+    #if BLACKWINE_QA
+    @Test func packagedQAUsesStockWinePolicy() {
+        var command = LaunchCommand(executable: URL(fileURLWithPath: "/fixture/wine"), arguments: [], environment: [:])
+        SteamLabMode.direct.apply(to: &command, app: client, extraFiles: [])
+        #expect(command.environment.isEmpty)
+    }
+    #else
     @Test func selectedModeOnlyAppliesToInteractiveSteam() {
         var app = client
         let file = URL(fileURLWithPath: "/fixture/data")
@@ -110,5 +117,6 @@ struct SteamLaunchTests {
             #expect(command.environment == [SteamLabMode.key: "compatible", "KEEP": "1"])
         }
     }
+    #endif
     #endif
 }

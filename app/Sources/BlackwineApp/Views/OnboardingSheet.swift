@@ -5,6 +5,7 @@ import BlackwineCore
 import SwiftUI
 
 struct OnboardingSheet: View {
+    @State private var moreBelow = false
     @EnvironmentObject private var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var step: Int = 1
@@ -158,6 +159,9 @@ struct OnboardingSheet: View {
             }
             .padding(22)
         }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.visibleRect.maxY < geometry.contentSize.height - 4
+        } action: { _, more in moreBelow = more }
         .scrollContentBackground(.hidden)
         .bwScrollEdgeFade(top: 28, bottom: 28)
     }
@@ -331,6 +335,8 @@ struct OnboardingSheet: View {
                 }
                 .buttonStyle(BWPressButtonStyle(variant: .secondary))
 
+                Spacer()
+                if moreBelow { MoreBelowHint() }
                 Spacer()
 
                 Button(model.t(en: "Agree & Continue", es: "Aceptar y continuar")) {

@@ -87,8 +87,10 @@ public enum SteamLabMode: String, Sendable {
     public static let bundleID = "io.blackwine.steam-lab"
 
     public func apply(to command: inout LaunchCommand, app: WindowsApp, extraFiles: [URL]) {
+        #if !BLACKWINE_QA
         command.environment[Self.key] = app.isSteamClient && extraFiles.isEmpty
             ? rawValue : Self.compatible.rawValue
+        #endif
     }
 }
 #endif

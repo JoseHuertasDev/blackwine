@@ -84,6 +84,18 @@ extension SteamLibrary {
     /// Only inspect the selected client's shortcuts. No login database, registry,
     /// game directory or user-provided shortcut target is opened.
     public func shortcuts(matching executable: URL? = nil) -> SteamShortcut.Catalog {
+        readShortcuts(matching: executable) { _, _ in }
+    }
+
+    func shortcutPath(_ link: SteamShortcut) -> String? {
+        var path: String?
+        let catalog = readShortcuts(matching: nil) { shortcut, target in
+            if shortcut == link { path = target }
+        }
+        return catalog.issue == nil ? path : nil
+    }
+
+    private func readShortcuts(matching executable: URL?, visit: (SteamShortcut, String) -> Void) -> SteamShortcut.Catalog {
         let users = root.appendingPathComponent("userdata")
         guard users.resolvingSymlinksInPath().path == users.path else { return .init(issue: .invalidFile) }
         var files: [(String, URL)] = []
@@ -108,7 +120,9 @@ extension SteamLibrary {
         }
         let shortcuts = entries.compactMap { entry -> SteamShortcut? in
             if let targets, !targets.contains(Self.pathKey(entry.target)) { return nil }
-            return SteamShortcut(client: client.id, prefix: prefix.id, owner: owner, entry: entry)
+            let shortcut = SteamShortcut(client: client.id, prefix: prefix.id, owner: owner, entry: entry)
+            visit(shortcut, entry.target)
+            return shortcut
         }
         return .init(shortcuts.sorted {
             let result = $0.name.localizedStandardCompare($1.name)

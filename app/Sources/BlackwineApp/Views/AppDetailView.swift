@@ -149,11 +149,13 @@ struct AppDetailView: View {
                                     ))
                                     .monospacedDigit()
                                 }
+                                .disclosureGroupStyle(DetailDisclosureStyle())
                                 .font(BWTypography.subheadline)
                             }
                             .font(BWTypography.subheadline)
                             .padding(.top, 10)
                         }
+                        .disclosureGroupStyle(DetailDisclosureStyle())
                         .font(BWTypography.headline)
                         .foregroundStyle(.white)
 
@@ -296,14 +298,6 @@ struct AppDetailView: View {
     }
 
     private func openingText(_ phase: SteamOpening) -> String {
-        if !app.isSteamClient {
-            switch phase {
-            case .preparing: return model.t(en: "Preparing…", es: "Preparando…")
-            case .waiting: return model.t(en: "Waiting for a window…", es: "Esperando la ventana…")
-            case .delayed: return model.t(en: "Still waiting. The process is running.", es: "El proceso está activo. Seguimos esperando la ventana.")
-            case .unconfirmed: return model.t(en: "No window detected. Double-click to check again.", es: "No detectamos la ventana. Hacé doble clic para volver a comprobar.")
-            }
-        }
         return switch phase {
         case .preparing: model.t(en: "Opening Steam…", es: "Abriendo Steam…")
         case .waiting: model.t(en: "Waiting for the Steam window…", es: "Esperando la ventana de Steam…")
@@ -368,7 +362,9 @@ struct AppDetailView: View {
                 .buttonStyle(BWPressButtonStyle(variant: .primary, fillsWidth: true, minHeight: 36))
             }
             HStack(spacing: 10) {
-                if state.isRunning {
+                if let play = model.steamPlay(for: app), let phase = model.steamGames[play] {
+                    SteamGameControl(play: play, phase: phase, detailed: true)
+                } else if state.isRunning {
                     Button {
                         model.stop(app)
                     } label: {
@@ -381,14 +377,17 @@ struct AppDetailView: View {
                         )
                     }
                     .buttonStyle(BWPressButtonStyle(variant: .destructive, fillsWidth: true, minHeight: 36))
-                    .disabled(model.preparingApps.contains(app.id))
+                    .disabled(model.preparingApps.contains(app.id) || model.hasDelegatedGame(app.id))
                 } else {
                     Button {
                         model.launch(app)
                     } label: {
                         if sendingShortcut {
-                            ProgressView().controlSize(.small)
-                            Text(model.t(en: "Opening in Steam…", es: "Abriendo en Steam…"))
+                            HStack(spacing: 7) {
+                                ProgressView().controlSize(.small)
+                                Text(model.t(en: "Opening in Steam…", es: "Abriendo en Steam…"))
+                                    .lineLimit(1).minimumScaleFactor(0.8)
+                            }.accessibilityElement(children: .combine)
                         } else {
                             Label(
                                 app.steamShortcut != nil ? model.t(en: "Play via Steam", es: "Jugar con Steam") :
@@ -401,6 +400,7 @@ struct AppDetailView: View {
                         }
                     }
                     .buttonStyle(BWPressButtonStyle(variant: .primary, fillsWidth: true, minHeight: 36))
+                    .focusable()
                     .disabled(sendingShortcut || !model.isSystemReady)
                 }
 
@@ -429,17 +429,20 @@ struct AppDetailView: View {
                 }
                 #endif
             }
-            if let link = app.steamShortcut, let text = model.steamHandoff[link.clientID],
-               model.lastRequestedShortcut[link.clientID] == link {
-                HStack {
-                    Text(text).font(.callout).foregroundStyle(.secondary)
-                    Button { model.steamHandoff[link.clientID] = nil } label: {
-                        Image(systemName: "xmark.circle")
-                    }.buttonStyle(.plain).accessibilityLabel(model.t(en: "Dismiss", es: "Cerrar"))
+            if let play = model.steamPlay(for: app), let phase = model.steamGames[play] {
+                switch phase {
+                case .running:
+                    Label(model.t(en: "Game process active", es: "Proceso del juego activo"), systemImage: "circle.fill")
+                        .font(.callout).foregroundStyle(BWTheme.liveGreen)
+                case .ambiguous, .unconfirmed:
+                    Text(model.t(en: "Could not identify a single process. Check Steam before trying again.",
+                                 es: "No se identificó un único proceso. Revisá Steam antes de reintentar."))
+                        .font(.callout).foregroundStyle(.secondary)
+                default: EmptyView()
                 }
             }
             SteamLaunchChoice(app: app).disabled(state.isRunning || sendingShortcut)
-            #if STEAM_LAB
+            #if STEAM_LAB && !BLACKWINE_QA
             if app.isSteamClient {
                 Picker("Steam Lab", selection: $model.steamLabMode) {
                     Text("Compatible").tag(SteamLabMode.compatible)
@@ -535,5 +538,25 @@ struct AppDetailView: View {
                 model.updateApp(copy)
             }
         )
+    }
+}
+
+private struct DetailDisclosureStyle: DisclosureGroupStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { configuration.isExpanded.toggle() } label: {
+                HStack {
+                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption).frame(width: 14).accessibilityHidden(true)
+                    configuration.label
+                    Spacer(minLength: 0)
+                }.frame(minHeight: 32).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusable()
+            .accessibilityValue(configuration.isExpanded
+                ? L10n.t(en: "Expanded", es: "Expandido") : L10n.t(en: "Collapsed", es: "Contraído"))
+            if configuration.isExpanded { configuration.content }
+        }
     }
 }

@@ -155,7 +155,7 @@ public struct SteamLibrary: Sendable {
         data(url, limit: 4 * 1024 * 1024).map { String(decoding: $0, as: UTF8.self) }
     }
 
-    private func manifests() -> [UInt32: Game] {
+    func manifests(onInstalled: (UInt32, URL) -> Void = { _, _ in }) -> [UInt32: Game] {
         let main = root.appendingPathComponent("steamapps")
         var folders = Set([main])
         if let list = text(main.appendingPathComponent("libraryfolders.vdf")) {
@@ -181,6 +181,7 @@ public struct SteamLibrary: Sendable {
                 let status: Game.Status
                 if flags & 4 != 0, insideDrive(installed), (try? installed.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true {
                     status = .installed
+                    onInstalled(id, installed)
                 } else if flags & (2 | 256 | 512 | 1024 | 1048576 | 2097152 | 4194304) != 0 {
                     let bytes = fields["bytesdownloaded"].flatMap(UInt64.init) ?? 0
                     let total = fields["bytestodownload"].flatMap(UInt64.init) ?? 0

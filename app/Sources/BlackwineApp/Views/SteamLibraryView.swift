@@ -5,7 +5,7 @@ import BlackwineCore
 import ImageIO
 import SwiftUI
 
-private enum SteamFilter { case library, installed, external, cached }
+private enum SteamFilter { case library, installed, external }
 
 @MainActor
 private final class SteamShelf: ObservableObject {
@@ -76,7 +76,6 @@ private final class SteamShelf: ObservableObject {
         case .library: collection = library
         case .installed: collection = library.filter { $0.status == .installed }
         case .external: collection = library.filter { $0.shortcut != nil }
-        case .cached: collection = snapshot?.games ?? []
         }
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         visible = term.isEmpty ? collection : collection.filter { $0.name.localizedStandardContains(term) }
@@ -106,13 +105,6 @@ struct SteamLibraryView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if let text = model.steamHandoff[client.id] {
-                HStack {
-                    Label(text, systemImage: "paperplane")
-                    Spacer()
-                    Button(model.t(en: "Dismiss", es: "Cerrar")) { model.steamHandoff[client.id] = nil }
-                }.padding(.horizontal, 26).padding(.bottom, 12)
-            }
             if let opening {
                 HStack(spacing: 8) {
                     if opening == .unconfirmed {
@@ -137,7 +129,9 @@ struct SteamLibraryView: View {
                 ProgressView(model.t(en: "Reading library…", es: "Leyendo biblioteca…"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if shelf.filter == .library && shelf.library.isEmpty {
-                connectView
+                ScrollView {
+                    connectView.padding(.vertical, 36)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 games
             }
@@ -207,7 +201,6 @@ struct SteamLibraryView: View {
                     Text(model.t(en: "My games", es: "Mis juegos")).tag(SteamFilter.library)
                     Text(model.t(en: "Installed", es: "Instalados")).tag(SteamFilter.installed)
                     Text(model.t(en: "Non-Steam", es: "Externos")).tag(SteamFilter.external)
-                    Text(model.t(en: "Cache", es: "Caché")).tag(SteamFilter.cached)
                 }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 404)
                 Spacer(minLength: 0)
                 HStack {
@@ -245,15 +238,6 @@ struct SteamLibraryView: View {
     }
 
     @ViewBuilder private var games: some View {
-        if shelf.filter == .cached {
-            Text(shelf.snapshot?.incomplete == true
-                 ? model.t(en: "Partial cache. These games may not belong to your account.",
-                           es: "Caché incompleta. Estos juegos pueden no pertenecer a tu cuenta.")
-                 : model.t(en: "Cached titles may not belong to your account. Steam checks access when you install.",
-                           es: "Steam guarda también títulos que no compraste. Al instalar, Steam confirma si tenés acceso."))
-                .font(.callout).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 26).padding(.top, 14)
-        }
         if shelf.filter == .external && shelf.visible.isEmpty && shelf.query.isEmpty {
             ContentUnavailableView {
                 Label(model.t(en: "Non-Steam games", es: "Juegos externos"), systemImage: "gamecontroller")
@@ -271,12 +255,13 @@ struct SteamLibraryView: View {
             ScrollView {
                 LazyVGrid(columns: [.init(.adaptive(minimum: 148, maximum: 205), spacing: 18)], spacing: 22) {
                     ForEach(shelf.visible, id: \.gridID) { game in
-                        SteamGameTile(game: game, source: source, language: model.resolvedLanguage,
+                        let play = AppModel.SteamPlay(clientID: client.id, action: game.action)
+                        SteamGameTile(game: game, source: source, play: play, language: model.resolvedLanguage,
                                       onlineCover: game.shortcut == nil && shelf.owned[game.id] != nil,
                                       sending: request == game.action) {
                             if case .install = game.action { requestedInstall = UUID() }
                             model.steamRequest(game.action, client: client)
-                        }.disabled(busy || model.runtime == nil)
+                        }.disabled(model.steamGames[play] == nil && (busy || model.runtime == nil))
                     }
                 }.padding(.horizontal, 26).padding(.vertical, 20)
             }.id(shelf.filter)
@@ -312,6 +297,8 @@ private struct SteamExternalCover: View {
 private struct SteamGameTile: View {
     let game: SteamLibrary.Game
     let source: SteamLibrary
+    let play: AppModel.SteamPlay
+    @EnvironmentObject private var model: AppModel
     let language: ResolvedLanguage
     let onlineCover: Bool
     let sending: Bool
@@ -350,25 +337,29 @@ private struct SteamGameTile: View {
             } else {
                 Text(game.name).font(.headline).lineLimit(2, reservesSpace: true).help(game.name)
             }
-            Button(action: action) {
-                if sending {
-                    ProgressView().controlSize(.small)
-                } else {
-                    switch game.status {
-                    case .external:
-                        Label(t("Play via Steam", "Jugar con Steam"), systemImage: "play.fill")
-                            .lineLimit(1).minimumScaleFactor(0.85)
-                    case .installed: Label(t("Play", "Jugar"), systemImage: "play.fill")
-                    case .available: Label(t("Install", "Instalar"), systemImage: "arrow.down.circle")
-                    case .downloading(let amount):
-                        Label(amount?.formatted(.percent.precision(.fractionLength(0))) ?? t("Downloads", "Descargas"),
-                              systemImage: "arrow.down.to.line")
+            if let phase = model.steamGames[play] {
+                SteamGameControl(play: play, phase: phase)
+            } else {
+                Button(action: action) {
+                    if sending {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        switch game.status {
+                        case .external:
+                            Label(t("Play via Steam", "Jugar con Steam"), systemImage: "play.fill")
+                                .lineLimit(1).minimumScaleFactor(0.85)
+                        case .installed: Label(t("Play", "Jugar"), systemImage: "play.fill")
+                        case .available: Label(t("Install", "Instalar"), systemImage: "arrow.down.circle")
+                        case .downloading(let amount):
+                            Label(amount?.formatted(.percent.precision(.fractionLength(0))) ?? t("Downloads", "Descargas"),
+                                  systemImage: "arrow.down.to.line")
+                        }
                     }
                 }
+                .buttonStyle(BWPressButtonStyle(variant: game.status == .installed || game.shortcut != nil ? .primary : .secondary,
+                                                fillsWidth: true, minHeight: 32))
+                .accessibilityHint(game.name)
             }
-            .buttonStyle(BWPressButtonStyle(variant: game.status == .installed || game.shortcut != nil ? .primary : .secondary,
-                                            fillsWidth: true, minHeight: 32))
-            .accessibilityHint(game.name)
         }
         .onHover { hovered = $0 }
     }
@@ -416,5 +407,46 @@ private actor SteamCovers {
                                         kCGImageSourceThumbnailMaxPixelSize: 540,
                                         kCGImageSourceShouldCacheImmediately: true]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+}
+
+/// Same action on the Steam shelf, the library card and the inspector.
+struct SteamGameControl: View {
+    @EnvironmentObject private var model: AppModel
+    let play: AppModel.SteamPlay
+    let phase: SteamGameSession.Phase
+    var detailed = false
+
+    private var busy: Bool { phase == .opening || phase == .stopping }
+    private var canQuit: Bool { if case .running = phase { return true }; return false }
+
+    private var title: String {
+        switch phase {
+        case .opening:
+            detailed ? model.t(en: "Opening in Steam…", es: "Abriendo en Steam…") : model.t(en: "Opening…", es: "Abriendo…")
+        case .running: model.t(en: "Quit Game", es: "Cerrar juego")
+        case .stopping: model.t(en: "Closing…", es: "Cerrando…")
+        case .unconfirmed, .ambiguous, .ended: model.t(en: "Check Steam", es: "Revisar Steam")
+        }
+    }
+
+    var body: some View {
+        if busy {
+            HStack(spacing: 7) {
+                ProgressView().controlSize(.small)
+                Text(title).font(BWTypography.headline).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: detailed ? 36 : 32)
+            .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityElement(children: .combine)
+        } else {
+            Button { model.reviewGame(play) } label: {
+                Label(title, systemImage: canQuit ? "stop.fill" : "questionmark.circle")
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .buttonStyle(BWPressButtonStyle(variant: canQuit ? .destructive : .secondary, fillsWidth: true, minHeight: detailed ? 36 : 32))
+            .focusable()
+        }
     }
 }

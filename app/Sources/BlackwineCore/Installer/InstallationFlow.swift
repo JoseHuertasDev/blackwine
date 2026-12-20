@@ -3,10 +3,16 @@
 import Foundation
 
 public enum InstallationStage: Sendable, Equatable {
-    case installing, checking, adding
+    case preparing, components, installing, checking, adding
 
     public func message(name: String, language: ResolvedLanguage) -> String {
         switch self {
+        case .preparing:
+            L10n.t(en: "Preparing the Windows environment for \(name)…",
+                   es: "Preparando el entorno de Windows para \(name)…", language: language)
+        case .components:
+            L10n.t(en: "Setting up Windows components for \(name)…",
+                   es: "Configurando componentes de Windows para \(name)…", language: language)
         case .installing:
             L10n.t(
                 en: "Installing \(name)… Continue or cancel in the installer window.",
@@ -15,12 +21,12 @@ public enum InstallationStage: Sendable, Equatable {
             )
         case .checking:
             L10n.t(
-                en: "Checking for remaining setup steps and installed apps…",
-                es: "Comprobando si quedan pasos del instalador y buscando apps instaladas…",
+                en: "Checking \(name) for remaining setup steps and installed apps…",
+                es: "Comprobando los pasos pendientes y la instalación de \(name)…",
                 language: language
             )
         case .adding:
-            L10n.t(en: "Adding to Library…", es: "Agregando a Biblioteca…", language: language)
+            L10n.t(en: "Adding \(name) to Library…", es: "Agregando \(name) a Biblioteca…", language: language)
         }
     }
 }

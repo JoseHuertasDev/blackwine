@@ -170,14 +170,8 @@ struct BlackwineApp: App {
         }
     }
 
-    #if STEAM_LAB
-    private static let windowTitle = "BlackWine · Biblioteca"
-    #else
-    private static let windowTitle = "BlackWine"
-    #endif
-
     var body: some Scene {
-        Window(Self.windowTitle, id: "main") {
+        Window("BlackWine", id: "main") {
             ContentView()
                 .environmentObject(model)
                 .preferredColorScheme(.dark)
@@ -201,9 +195,19 @@ struct BlackwineApp: App {
                                       es: "Esperá a que termine antes de salir. Podés ocultar BlackWine mientras tanto.")
                             : model.t(en: "Save your work and game progress first. Hide BlackWine to keep playing.",
                                       es: "Guardá los cambios y las partidas antes de salir. Podés ocultar BlackWine para seguir jugando.")
+                        if !busy && !model.steamGames.isEmpty {
+                            dialog.messageText = model.t(en: "Quit BlackWine?", es: "¿Salir de BlackWine?")
+                            dialog.informativeText = model.t(
+                                en: "Games launched via Steam may keep running. You can stop them in Steam. Other BlackWine sessions will close.",
+                                es: "Los juegos abiertos con Steam pueden seguir en ejecución. Podés detenerlos en Steam. Las demás sesiones de BlackWine se cerrarán.")
+                        }
                         dialog.addButton(withTitle: model.t(en: "Cancel", es: "Cancelar"))
                         dialog.addButton(withTitle: model.t(en: "Hide BlackWine", es: "Ocultar BlackWine"))
-                        if !busy { dialog.addButton(withTitle: model.t(en: "Close sessions and quit", es: "Cerrar sesiones y salir")) }
+                        if !busy {
+                            dialog.addButton(withTitle: model.steamGames.isEmpty
+                                ? model.t(en: "Close sessions and quit", es: "Cerrar sesiones y salir")
+                                : model.t(en: "Quit BlackWine", es: "Salir de BlackWine"))
+                        }
                         let result = dialog.runModal()
                         if result == .alertSecondButtonReturn { NSApplication.shared.hide(nil) }
                         return !busy && result == .alertThirdButtonReturn
@@ -391,9 +395,9 @@ struct ContentView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
-            sidebar
-        } detail: {
+        HStack(spacing: 0) {
+            sidebar.frame(width: 208)
+            Divider()
             ZStack {
                 BWAmbientBackdrop(
                     primaryGlow: ambientAura.primary,
@@ -401,7 +405,10 @@ struct ContentView: View {
                 )
                 detailContent
             }
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
         }
+        .navigationTitle("BlackWine · \(model.section.pageTitle(language: model.resolvedLanguage))")
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if model.pendingEntry == nil && model.pendingExistingEntry == nil {
                 if model.isInstalling {
@@ -578,7 +585,7 @@ struct ContentView: View {
                     .overlay(BWTheme.obsidianSidebar.opacity(0.86))
             }
         }
-        .navigationSplitViewColumnWidth(min: 200, ideal: 224, max: 256)
+        .frame(maxHeight: .infinity)
     }
 
     private func sidebarRow(_ item: SidebarSection, badge: Int?, label: String? = nil) -> some View {

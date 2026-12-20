@@ -169,6 +169,7 @@ struct AddExistingGameSheet: View {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .foregroundStyle(BWTheme.warnAmber)
                             Text(scanError)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .font(BWTypography.subheadline)
                                 .lineSpacing(BWTypography.subheadlineLineSpacing)
                                 .foregroundStyle(Color.white.opacity(0.85))
@@ -302,9 +303,17 @@ struct AddExistingGameSheet: View {
                             }
                         }
                     }
-                    if case .create = route {
-                        Text(model.t(en: "Quit Steam first. This adds the EXE to Steam’s local shortcuts without opening the client.",
-                                     es: "Salí de Steam antes de continuar. Se agregará el EXE a los accesos locales de Steam sin abrir el cliente."))
+                    if route == .direct {
+                        Text(model.t(en: "BlackWine runs the EXE directly in its own environment.",
+                                     es: "BlackWine abre el EXE directamente en su propio entorno."))
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else if case .steam = route {
+                        Text(model.t(en: "Steam will launch this game using its shortcut and settings.",
+                                     es: "Steam abrirá el juego con su acceso y configuración."))
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else if case .create = route {
+                        Text(model.t(en: "Quit Steam first. This creates a shortcut so Steam can launch the game.",
+                                     es: "Salí de Steam primero. Se creará un acceso para que Steam abra el juego."))
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -367,8 +376,15 @@ struct AddExistingGameSheet: View {
             }.value
             guard !Task.isCancelled, candidateURL == url else { return }
             matches = found
-            if found.isEmpty { route = .direct }
-            if found.count == 1, let link = found.first { route = .steam(link) }
+            if case .steam(let id) = model.section, clients.contains(where: { $0.id == id }) {
+                let local = found.filter { $0.clientID == id }
+                if local.isEmpty { route = .create(id) }
+                if local.count == 1, let link = local.first { route = .steam(link) }
+            } else if found.isEmpty {
+                route = .direct
+            } else if found.count == 1, let link = found.first {
+                route = .steam(link)
+            }
             checkedURL = url
         }
         .task {
@@ -525,7 +541,11 @@ struct AddExistingGameSheet: View {
         guard let folder = selectedFolder else { return }
         selectedRelativePath = relativePath
         let exeURL = folder.appendingPathComponent(relativePath)
-        appKind = AppInstaller.detectKind(executableURL: exeURL)
+        switch model.section {
+        case .steam, .games: appKind = .game
+        case .productivity: appKind = .application
+        default: appKind = AppInstaller.detectKind(executableURL: exeURL)
+        }
 
         if !userEditedName {
             let stem = exeURL.deletingPathExtension().lastPathComponent.lowercased()

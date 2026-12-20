@@ -432,8 +432,13 @@ struct ProductionReadinessTests {
 
         #expect(TelemetryClient.configuredEndpoint(environment: [:], infoDictionary: nil) == nil)
         #expect(TelemetryClient.configuredEndpoint(environment: ["BLACKWINE_TELEMETRY_URL": "http://example.com"], infoDictionary: nil) == nil)
+        #if STEAM_LAB
+        #expect(TelemetryClient.configuredEndpoint(environment: ["BLACKWINE_TELEMETRY_URL": "https://telemetry.blackwine.io"], infoDictionary: nil) == nil)
+        #expect(TelemetryClient.configuredEndpoint(environment: ["BLACKWINE_TELEMETRY_URL": "http://127.0.0.1:9999"], infoDictionary: nil) == nil)
+        #else
         #expect(TelemetryClient.configuredEndpoint(environment: ["BLACKWINE_TELEMETRY_URL": "https://telemetry.blackwine.io"], infoDictionary: nil)?.host == "telemetry.blackwine.io")
         #expect(TelemetryClient.configuredEndpoint(environment: ["BLACKWINE_TELEMETRY_URL": "http://127.0.0.1:9999"], infoDictionary: nil)?.port == 9999)
+        #endif
 
         // When unconfigured (endpointURL == nil), TelemetryClient does not create queueDirectory or files.
         let unconfiguredQueue = tmp.appendingPathComponent("unconfigured-queue", isDirectory: true)

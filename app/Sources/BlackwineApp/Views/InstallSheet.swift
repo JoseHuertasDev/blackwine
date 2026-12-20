@@ -227,25 +227,47 @@ struct InstallationActivity: View {
     let compact: Bool
     @EnvironmentObject private var model: AppModel
 
+    private var progress: some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text(model.installProgressText ?? model.installationName)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.updatesFrequently)
+            Spacer(minLength: 0)
+            Text(model.installationStarted, style: .timer).monospacedDigit().fixedSize()
+                .foregroundStyle(.secondary)
+        }.contentShape(Rectangle())
+    }
+
+    private var showInstaller: some View {
+        Button(model.t(en: "Show installer", es: "Mostrar instalador")) { model.showInstaller() }
+            .buttonStyle(BWPressButtonStyle(variant: .secondary))
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                ProgressView().controlSize(.small)
-                Text(model.installProgressText ?? model.t(en: "Preparing…", es: "Preparando…"))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityAddTraits(.updatesFrequently)
-                Spacer(minLength: 0)
-                if compact && model.installStage == .installing {
-                    Button(model.t(en: "Show installer", es: "Mostrar instalador")) { model.showInstaller() }
-                        .buttonStyle(BWPressButtonStyle(variant: .secondary))
+        VStack(alignment: .leading, spacing: 10) {
+            if compact {
+                HStack(spacing: 14) {
+                    Button { model.showInstallationDetails.toggle() } label: {
+                        HStack {
+                            progress
+                            Label(model.showInstallationDetails ? model.t(en: "Less", es: "Menos") : model.t(en: "Details", es: "Detalles"),
+                                  systemImage: model.showInstallationDetails ? "chevron.down" : "chevron.up")
+                                .foregroundStyle(.secondary)
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    if model.canShowInstaller { showInstaller }
                 }
+            } else {
+                progress
+            }
+            if !compact || model.showInstallationDetails {
+                Text(explanation).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if !compact {
                 HStack {
-                    if model.installStage == .installing {
-                        Button(model.t(en: "Show installer", es: "Mostrar instalador")) { model.showInstaller() }
-                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
-                    }
+                    if model.canShowInstaller { showInstaller }
                     Spacer()
                     Button(model.t(en: "Continue in background", es: "Seguir en segundo plano")) {
                         model.pendingEntry = nil
@@ -254,6 +276,19 @@ struct InstallationActivity: View {
                     .buttonStyle(BWPressButtonStyle(variant: .primary))
                 }
             }
+        }
+    }
+
+    private var explanation: String {
+        switch model.installStage {
+        case .installing, .checking:
+            model.t(en: "Check the installer for another step. If it has closed, BlackWine will keep checking for the installed app.",
+                    es: "Revisá si el instalador pide otro paso. Si ya se cerró, BlackWine seguirá buscando la app instalada.")
+        case .adding:
+            model.t(en: "Preparing the icon and saving the Library entry.", es: "Preparando el ícono y guardando la entrada en Biblioteca.")
+        default:
+            model.t(en: "First setup can take a few minutes. macOS may ask for permission in another window. The timer shows elapsed time.",
+                    es: "La primera preparación puede llevar unos minutos. macOS podría pedir permiso en otra ventana. El reloj muestra el tiempo transcurrido.")
         }
     }
 }

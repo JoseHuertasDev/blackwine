@@ -26,6 +26,8 @@ struct SteamCommunitySheet: View {
             }.padding(14)
             Divider()
             SteamBrowserView(browser: browser)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
                 .overlay {
                     if browser.failed {
                         ContentUnavailableView {
@@ -42,8 +44,8 @@ struct SteamCommunitySheet: View {
                 Text(reading ? model.t(en: "Reading game titles…", es: "Leyendo los títulos de los juegos…") : browser.unsupported
                      ? model.t(en: "No complete list found. Choose All Games in Steam and retry. Your saved list is unchanged.",
                                es: "No se encontró la lista completa. Elegí Todos los juegos en Steam y reintentá. Se conservó la lista anterior.")
-                     : model.t(en: "Sign in on Steam. Only game names and IDs are saved on this Mac. This browser session ends when you close the sheet.",
-                               es: "Iniciá sesión en Steam. Se guardan solo nombres e identificadores de juegos en esta Mac. La sesión web termina al cerrar esta ventana."))
+                     : model.t(en: "Scroll to sign in. Only names and IDs are saved. Closing this window ends the web session.",
+                               es: "Desplazate para entrar. Solo se guardan nombres e IDs. Al cerrar termina la sesión web."))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button(model.t(en: "Save games", es: "Guardar juegos")) {
@@ -62,9 +64,9 @@ struct SteamCommunitySheet: View {
                 }
                 .buttonStyle(BWPressButtonStyle(variant: .primary))
                 .disabled(!browser.canRead || browser.loading || reading)
-            }.padding(16)
+            }.padding(.horizontal, 14).padding(.vertical, 8).fixedSize(horizontal: false, vertical: true)
         }
-        .frame(minWidth: 690, idealWidth: 850, maxWidth: 1100, minHeight: 500, idealHeight: 620, maxHeight: 900)
+        .frame(minWidth: 690, idealWidth: 850, maxWidth: 1100, minHeight: 500, idealHeight: 540, maxHeight: 900)
         .onDisappear { browser.stop() }
         .alert(model.t(en: "Save \(pending.count) games?", es: "¿Guardar \(pending.count) juegos?"), isPresented: $confirm) {
             Button(model.t(en: "Cancel", es: "Cancelar"), role: .cancel) { pending = [:] }
@@ -105,6 +107,7 @@ private final class SteamGamesBrowser: NSObject, ObservableObject, WKNavigationD
         configuration.websiteDataStore = .nonPersistent()
         web = WKWebView(frame: .zero, configuration: configuration)
         super.init()
+        web.pageZoom = 0.9
         web.navigationDelegate = self
     }
 

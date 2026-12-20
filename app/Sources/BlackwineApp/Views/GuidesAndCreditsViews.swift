@@ -5,6 +5,7 @@ import BlackwineCore
 import SwiftUI
 
 struct GraphicsGuideSheet: View {
+    @State private var moreBelow = false
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
@@ -15,6 +16,10 @@ struct GraphicsGuideSheet: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                Text(model.t(
+                    en: "Select a game in Library → Advanced options for MetalFX and the FPS counter (frames per second). MetalFX and FSR scale a lower resolution image. Look in the game’s graphics settings for FSR and Frame Generation, which adds intermediate frames, if supported.",
+                    es: "En Biblioteca, elegí un juego → Opciones avanzadas para ver MetalFX y el medidor de FPS (cuadros por segundo). MetalFX y FSR amplían una imagen de menor resolución. En los ajustes gráficos del juego buscá FSR y generación de cuadros (Frame Generation), que intercala imágenes, si están disponibles."
+                )).font(.callout).fixedSize(horizontal: false, vertical: true)
                 ForEach(GraphicsGuide.steps(
                     displayRefreshRate: refreshRate,
                     language: model.resolvedLanguage
@@ -44,6 +49,9 @@ struct GraphicsGuideSheet: View {
             }
             .padding(22)
         }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.visibleRect.maxY < geometry.contentSize.height - 4
+        } action: { _, more in moreBelow = more }
         .scrollContentBackground(.hidden)
         .bwScrollEdgeFade(top: 28, bottom: 28)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -72,6 +80,7 @@ struct GraphicsGuideSheet: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             BWSheetChromeBar(edge: .bottom) {
                 HStack {
+                    if moreBelow { MoreBelowHint() }
                     Spacer()
                     Button(model.t(en: "Close", es: "Cerrar")) {
                         dismiss()
@@ -250,6 +259,7 @@ struct OpenSourceNoticesSheet: View {
 }
 
 struct TermsSheet: View {
+    @State private var moreBelow = false
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
 
@@ -287,6 +297,9 @@ struct TermsSheet: View {
             }
             .padding(22)
         }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.visibleRect.maxY < geometry.contentSize.height - 4
+        } action: { _, more in moreBelow = more }
         .scrollContentBackground(.hidden)
         .bwScrollEdgeFade(top: 28, bottom: 28)
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -315,6 +328,7 @@ struct TermsSheet: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             BWSheetChromeBar(edge: .bottom) {
                 HStack {
+                    if moreBelow { MoreBelowHint() }
                     Spacer()
                     Button(model.t(en: "Close", es: "Cerrar")) {
                         dismiss()
@@ -331,5 +345,14 @@ struct TermsSheet: View {
             BWAmbientBackdrop()
         }
         .preferredColorScheme(.dark)
+    }
+}
+
+struct MoreBelowHint: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        Label(model.t(en: "Scroll for more", es: "Desplazate para ver más"), systemImage: "arrow.down")
+            .font(.callout).foregroundStyle(.secondary)
     }
 }
