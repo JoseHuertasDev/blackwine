@@ -285,7 +285,16 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
                 return
             }
 
+            let clientWatch = Task {
+                guard !isManaged, app.isSteamClient,
+                      let source = SteamLibrary(client: app, prefix: prefix, storageRoot: support) else { return }
+                var events = SteamGameEvents(source: source, action: .showClient)
+                try await events.waitForLastExit()
+                try Task.checkCancellation()
+                try await source.shutdownIfIdle(backend: backend, runtime: runtime, logLevel: settings.logLevel)
+            }
             let finalState = await session.waitForExit()
+            clientWatch.cancel()
             let peakRam = PrefixResourceSampler.currentResidentBytes(inPrefix: prefix.path.path)
 
             if !isManaged {

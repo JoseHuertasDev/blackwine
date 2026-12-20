@@ -17,7 +17,7 @@ public struct SteamGameTarget: Sendable {
         let birth: UInt64
     }
 
-    private func key(_ input: String) -> String? {
+    fileprivate func key(_ input: String) -> String? {
         var path = input.replacingOccurrences(of: "\\", with: "/").precomposedStringWithCanonicalMapping.lowercased()
         if path.hasPrefix("z:/") { path.removeFirst(2) }
         let drive = prefix.lowercased() + "/drive_c/"
@@ -83,6 +83,63 @@ public struct SteamGameTarget: Sendable {
 }
 
 extension SteamLibrary {
+    /// Only address the registered Windows client. A second game can have
+    /// started in Steam itself, outside BlackWine's list of pending plays.
+    func idleClient(in processes: [WinePrefixProcess]) -> WinePrefixProcess? {
+        let path = PrefixProcessInspector.normalizePrefixPath(prefix.path.path)
+        let target = SteamGameTarget(prefix: path, executable: nil, installedFolder: nil)
+        guard let exe = target.key(client.executableURL.path) else { return nil }
+        let bin = exe.dropLast("steam.exe".count) + "bin/"
+        var found: WinePrefixProcess?
+        for process in processes {
+            guard PrefixProcessInspector.normalizePrefixPath(process.winePrefix) == path else { return nil }
+            if PrefixProcessInspector.backgroundServiceNames.contains(process.programName) { continue }
+            // Wine's start /wait wrapper stays alive until Steam exits.
+            if process.programPath.lowercased() == "start.exe" { continue }
+            guard let program = target.key(process.programPath) else { return nil }
+            if program == "c:/windows/system32/start.exe" { continue }
+            if process.programName == "steamwebhelper.exe", program.hasPrefix(bin) { continue }
+            guard program == exe, found == nil,
+                  ["wine", "wine64", "wine-preloader", "wine64-preloader"].contains(
+                    (process.executablePath as NSString).lastPathComponent
+                  ) else { return nil }
+            found = process
+        }
+        return found
+    }
+
+    func shutdownRequest(backend: WineBackend, runtime: WineRuntime, logLevel: LogLevel) throws
+        -> (command: LaunchCommand, pid: Int32, birth: UInt64)? {
+        let command = try command(for: .shutdown, backend: backend, runtime: runtime, logLevel: logLevel)
+        guard let processes = PrefixProcessInspector.processSnapshot(inPrefix: prefix.path.path) else {
+            throw BlackwineError.launchFailed(L10n.t(en: "Could not check running games.", es: "No se pudieron comprobar los juegos activos."))
+        }
+        guard processes.contains(where: { $0.programName == "steam.exe" }) else { return nil }
+        guard let steam = idleClient(in: processes), let birth = SteamGameTarget.birth(steam.pid) else {
+            throw BlackwineError.launchFailed(L10n.t(
+                en: "Another process is active. Check Steam before quitting.",
+                es: "Hay otro proceso activo. Revisá Steam antes de cerrar."
+            ))
+        }
+        return (command, steam.pid, birth)
+    }
+
+    /// A successful 'start' only confirms delivery. Hold the launch gate
+    /// until the original client exits, including any Steam Cloud sync.
+    public func shutdownIfIdle(backend: WineBackend, runtime: WineRuntime, logLevel: LogLevel) async throws {
+        guard let request = try shutdownRequest(backend: backend, runtime: runtime, logLevel: logLevel) else { return }
+        let result = try await Self.send(request.command)
+        guard result == .exited(code: 0) else { throw BlackwineError.launchFailed(result.summary) }
+        for _ in 0..<60 {
+            if SteamGameTarget.birth(request.pid) != request.birth { return }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        throw BlackwineError.launchFailed(L10n.t(
+            en: "Steam is still running. Check for pending downloads or cloud sync.",
+            es: "Steam sigue abierto. Revisá si hay descargas o sincronizaciones pendientes."
+        ))
+    }
+
     public func gameTarget(for action: Action) -> SteamGameTarget? {
         let path = PrefixProcessInspector.normalizePrefixPath(prefix.path.path)
         switch action {
@@ -121,7 +178,7 @@ public struct SteamGameSession: Sendable {
         stoppingSince = elapsed
     }
 
-    public mutating func observe(_ processes: [Identity]?, elapsed: Duration) {
+    public mutating func observe(_ processes: [Identity]?, elapsed: Duration, steamReportedExit: Bool = false) {
         guard phase != .ended else { return }
         defer { previous = processes?.count == 1 ? processes?.first : nil }
         guard let processes else {
@@ -147,7 +204,7 @@ public struct SteamGameSession: Sendable {
                 stoppingSince = nil
                 phase = elapsed >= .seconds(90) && !seen ? .unconfirmed : .opening
             }
-        } else if seen {
+        } else if seen || steamReportedExit {
             if missingSince == nil { missingSince = elapsed }
             phase = elapsed - (missingSince ?? elapsed) >= .seconds(10)
                 ? .ended : (stoppingSince == nil ? .opening : .stopping)

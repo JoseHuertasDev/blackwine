@@ -180,6 +180,9 @@ struct SteamLibraryView: View {
                     Text(shelf.visible.count.formatted()).monospacedDigit().foregroundStyle(.secondary)
                 }
                 Spacer()
+                if request == .shutdown {
+                    Text(model.t(en: "Closing Steam…", es: "Cerrando Steam…")).foregroundStyle(.secondary)
+                }
                 LibraryActions()
                 Menu {
                     Button(model.t(en: "Refresh local data", es: "Actualizar datos locales")) { refreshID = UUID() }
@@ -191,6 +194,9 @@ struct SteamLibraryView: View {
                     Button(model.t(en: "Show Steam client", es: "Mostrar cliente de Steam")) {
                         model.steamRequest(.showClient, client: client)
                     }.disabled(busy || model.runtime == nil)
+                    Button(model.t(en: "Quit Steam", es: "Cerrar Steam")) {
+                        model.steamRequest(.shutdown, client: client)
+                    }.disabled(model.hasDelegatedGame(client.id) || model.runtime == nil)
                 } label: {
                     Label(model.t(en: "Steam options", es: "Opciones de Steam"), systemImage: "ellipsis.circle")
                         .labelStyle(.iconOnly)

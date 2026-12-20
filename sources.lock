@@ -7,7 +7,7 @@ WINE_FORK_HTTPS="https://github.com/JoseHuertasDev/MetalSharp-Wine.git"
 WINE_FORK_SSH="git@github.com:JoseHuertasDev/MetalSharp-Wine.git"
 WINE_UPSTREAM="https://github.com/metalsharp/MetalSharp-Wine.git"
 WINE_BRANCH="blackwine/wine"
-WINE_COMMIT="95f1de50622e1016dce709ae8b58bb16e6f470b4"
+WINE_COMMIT="1364b041d22c43bcdd8e453a56046894d872e521"
 
 # FEX ARM64EC / WoW64 x86/x64 translator (MIT)
 FEX_FORK_HTTPS="https://github.com/JoseHuertasDev/MetalSharp-Wine.git"
@@ -21,7 +21,7 @@ MULLION_FORK_HTTPS="https://github.com/JoseHuertasDev/mullion.git"
 MULLION_FORK_SSH="git@github.com:JoseHuertasDev/mullion.git"
 MULLION_UPSTREAM="https://github.com/dttdrv/mullion.git"
 MULLION_BRANCH="main"
-MULLION_COMMIT="ed756be446dfa93366f42e68c11aec325a70f895"
+MULLION_COMMIT="a09cea19ecab2976427c3eeb2f2d2739be9da9bf"
 
 # Alloy Frame Generation helper sources (GPL-3.0; atomic upstream-PR commits on top of v3.0.2)
 ALLOY_FORK_HTTPS="https://github.com/JoseHuertasDev/alloy.git"

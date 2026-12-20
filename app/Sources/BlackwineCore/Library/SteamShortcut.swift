@@ -72,10 +72,32 @@ public struct SteamShortcut: Codable, Hashable, Identifiable, Sendable {
               let source = SteamLibrary(client: client, prefix: prefix, storageRoot: prefixes.storageRoot) else {
             throw Issue.unavailable
         }
-        let command = try source.command(for: .shortcut(self), backend: backend, runtime: runtime, logLevel: logLevel)
+        let action = SteamLibrary.Action.shortcut(self)
+        let command = try source.command(for: action, backend: backend, runtime: runtime, logLevel: logLevel)
+        let target = source.gameTarget(for: action)
+        var events = SteamGameEvents(source: source, action: action)
         let session = LaunchSession(command: command)
         try session.start(capturingOutput: false)
         guard case .exited(let code) = session.waitForRootExitSynchronously() else { return 1 }
+        guard code == 0, let target else { return code }
+
+        // Finder and the CLI have no AppModel to own the game watch.
+        let start = ContinuousClock.now
+        var game = SteamGameSession()
+        while !Task.isCancelled {
+            let sample = target.candidates()
+            game.observe(sample, elapsed: start.duration(to: .now),
+                         steamReportedExit: sample?.isEmpty == true && events.finished())
+            if game.phase == .unconfirmed { return code }
+            if game.phase == .ended {
+                guard let request = try source.shutdownRequest(backend: backend, runtime: runtime, logLevel: logLevel)
+                else { return code }
+                let quit = LaunchSession(command: request.command)
+                try quit.start(capturingOutput: false)
+                return quit.waitForRootExitSynchronously() == .exited(code: 0) ? code : 1
+            }
+            Thread.sleep(forTimeInterval: game.phase == .opening ? 1 : 3)
+        }
         return code
     }
 }
