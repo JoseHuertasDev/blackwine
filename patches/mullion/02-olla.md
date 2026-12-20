@@ -2,7 +2,7 @@
 
 Referencia: Steiner et al., *OLLA: Optimizing the Lifetime and Location of Arrays to Reduce the Memory Usage of Neural Networks* (`arXiv:2210.12924v2`, `facebookresearch/model_opt`).
 
-- **Base Mullion (`sources.lock`)**: `ed756be446dfa93366f42e68c11aec325a70f895`
+- **Base Mullion (`sources.lock`)**: `5ffb1687048771fa7b680155b6a209a7bb0dee3e`
 - **Parche**: `patches/mullion/02-olla.patch`
 
 ## Qué implementa

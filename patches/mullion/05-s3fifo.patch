@@ -1493,13 +1493,13 @@ index 0000000..e45098e
 +
 +} // namespace mullion
 diff --git a/tests/host/meson.build b/tests/host/meson.build
-index c26cec3..f3cb74f 100644
+index a1a7e606..41dfe1fb 100644
 --- a/tests/host/meson.build
 +++ b/tests/host/meson.build
-@@ -197,3 +197,5 @@ test('host_thunk32_args', find_program('python3', native : true),
- # the router's rules, every one of them, without a GPU or a Windows: the policy takes its input as an argument, so
- # precedence, the environment and the 32-bit rule are all reachable here
+@@ -202,3 +202,5 @@ test('host_thunk32_args', find_program('python3', native : true),
  test('host_router', executable('host_router', 'router.cpp', override_options : ['cpp_std=c++20'], native : true), suite : 'host')
+ # OLLA lifetime-bounded transient resource planner (mullion_olla.hpp)
+ test('host_olla', executable('host_olla', 'olla.cpp', override_options : ['cpp_std=c++20'], native : true), suite : 'host')
 +# S3-FIFO bounded cache policy: small/main/ghost queues, byte budgets, in-use pinning and concurrent read hits
 +test('host_s3fifo', executable('host_s3fifo', 's3fifo.cpp', override_options : ['cpp_std=c++20'], native : true), suite : 'host')
 diff --git a/tests/host/s3fifo.cpp b/tests/host/s3fifo.cpp
