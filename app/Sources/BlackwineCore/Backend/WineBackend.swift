@@ -536,10 +536,26 @@ public struct WineBackend: Sendable {
             if preM4 {
                 env["MULLION_D3D12_RAYTRACING"] = "0"
                 env["MULLION_AIRCONV_SKIP"] = "anisotropic-gradients,cbuffer-bounds,hoist-loads"
-            }
-            if runtime.hasFidelityFXStandIn {
-                env["WINEDLLOVERRIDES"] = Self.mergeDLLOverrides(env["WINEDLLOVERRIDES"], adding: "amd_fidelityfx_dx12=b")
-                notes.append("FSR 3.1 → MetalFX Temporal activo")
+                if app.kind == .game, runtime.hasDXMTD3D12 {
+                    env["MULLION_D3D12_SINGLE_INSTANCE"] = "prepass"
+                    env["MULLION_M3_TRIM_MRT"] = "1"
+                    env["MULLION_M3_MARKER_JOIN"] = "1"
+                    env["MULLION_D3D12_PREDECODE_BUFFER_SRVS"] = "1"
+                    env["MULLION_D3D12_PARALLEL_COMMANDS"] = "512"
+                    env["MULLION_D3D12_ENCODE_THREADS"] = "4"
+                    env["MULLION_D3D12_SPARSE_MASK"] = "1"
+                    env["MULLION_D3D12_MASK_WEIGHTS"] = "1"
+                    env["MULLION_D3D12_SIMD_SPHERE_BOUNDS"] = "1"
+                    env["MULLION_M3_STAGE_FENCES"] = "1"
+                    env["MULLION_M3_TAIL_STAMPS"] = "1"
+                    env["MULLION_PIPELINE_REPLAY_THREADS"] = "1"
+                    env["MULLION_M3_DEPTH_BATCH"] = "1"
+                    env["MULLION_M3_ARCHIVE_IDLE"] = "1"
+                    env["MULLION_D3D12_RECIPE_CACHE"] = "1"
+                    env["MULLION_D3D12_UNIFORM_CASES"] = "1"
+                    env["MULLION_D3D12_REUSE_TEXEL_ROWS"] = "1"
+                    env["MULLION_D3D12_INTERVAL_BOUNDS"] = "1"
+                }
             }
             if app.graphics.metalFXUpscaling {
                 env["MULLION_METALFX_SPATIAL_SWAPCHAIN"] = "1"
@@ -604,13 +620,27 @@ public struct WineBackend: Sendable {
                 if !runtime.hasWineGecko, !merged.lowercased().contains("mshtml") {
                     merged = Self.mergeDLLOverrides(merged, adding: "mshtml=")
                 }
-                if runtime.hasFidelityFXStandIn, !merged.lowercased().contains("amd_fidelityfx_dx12") {
-                    merged = Self.mergeDLLOverrides(merged, adding: "amd_fidelityfx_dx12=b")
-                }
                 env[k] = merged
             } else {
                 env[k] = v
             }
+        }
+
+        // The MetalFX stand-in crashes during FSR initialization in Spider-Man on M1.
+        // Prefer a compatible bundled AMD DLL on Metal 3, respecting explicit Wine overrides.
+        if runtime.hasDXMT, runtime.hasFidelityFXStandIn,
+           env["WINEDLLOVERRIDES"]?.lowercased().contains("amd_fidelityfx_dx12") != true {
+            let dll = exe.deletingLastPathComponent().appendingPathComponent("amd_fidelityfx_dx12.dll")
+            let useNative: Bool
+            if hostSilicon.usesPreM4Tuning, pe.machine == .x64, let bundled = try? PEInspector.inspect(dll) {
+                useNative = bundled.isDLL && bundled.machine == .x64
+            } else {
+                useNative = false
+            }
+            env["WINEDLLOVERRIDES"] = Self.mergeDLLOverrides(
+                env["WINEDLLOVERRIDES"], adding: useNative ? "amd_fidelityfx_dx12=n" : "amd_fidelityfx_dx12=b"
+            )
+            notes.append(useNative ? "FidelityFX de AMD incluido con el juego" : "FSR 3.1 → MetalFX Temporal activo")
         }
 
         var appArgs = app.arguments
