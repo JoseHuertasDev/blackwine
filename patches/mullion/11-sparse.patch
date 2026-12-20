@@ -1207,10 +1207,10 @@ diff --git a/src/winemetal/unix/winemetal_unix.c b/src/winemetal/unix/winemetal_
 index b9fdbb1..09f768e 100644
 --- a/src/winemetal/unix/winemetal_unix.c
 +++ b/src/winemetal/unix/winemetal_unix.c
-@@ -27,6 +27,7 @@
- #include "mullion_placement.h"
+@@ -28,6 +28,7 @@
  #include "display_cache.h"
  #include "render_pass.h"
+ #include "cpu_copy.h"
 +#include "sparse_streaming.h"
  
  typedef int NTSTATUS;
