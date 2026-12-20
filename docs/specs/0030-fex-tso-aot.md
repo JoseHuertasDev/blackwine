@@ -52,6 +52,22 @@ static NTSTATUS FEXUnixLib_SetHardwareTSOControlHandler(void* _Args) {
 ```
 3. **Configuración:** fijar `FEX_TSOENABLED=1` en el lanzador de blackwine (o cambiar `Default` a `"true"` en `Config.json.in:605`). Verificar además que `ThreadInit` idempotente en hilo principal retorna `KERN_SUCCESS` (confirmado por Mach trap `thread_set_x86_64_compat(1)`).
 
+### 1.4 Optimización `03-tso` (selección por proceso, estado TLS por pthread y fallback seguro)
+Parche acotado a `Source/Windows/` en [`patches/fex/03-tso.patch`](../../patches/fex/03-tso.patch) (contra FEX `c2e74d8290c9ac02ad54b53dc01737779a4bcb2b` en [`sources.lock`](../../sources.lock)), sin cambios en el backend `FEXCore`:
+
+- **Fuentes primarias verificadas** *(nota: el paper arXiv:2401 corresponde a GMLake para fragmentación de memoria GPU en entrenamiento DNN, no a Hardware TSO)*:
+  - **Apple Silicon Hardware TSO (`ACTLR_EL1` / `EnTSO`) y `PR_SET_MEM_MODEL`:** serie de parches LKML/Asahi Linux de Hector Martin (`prctl(PR_SET_MEM_MODEL, PR_SET_MEM_MODEL_TSO)`).
+  - **FEX-Emu ARM64EC/WoW64 Hardware TSO:** integración upstream en `Source/Windows/{UnixLib,Common,ARM64EC,WOW64}` (`SetHardwareTSOControl`, `TSOHandlerConfig`, `SupportsHardwareTSO`).
+  - **Interfaz macOS:** Mach trap `thread_set_x86_64_compat(uint32_t)` en `libSystem` (resuelto vía `dlsym`), bajo `com.apple.developer.cross-architecture-support`; verificado empíricamente en Apple M1 / macOS 27.2.1 (`Darwin 27.2.0`, `RELEASE_ARM64_T8103`), donde `thread_get_x86_64_compat` no existe y un proceso sin entitlement recibe `KERN_FAILURE (5)` tanto en `1` como en `0`.
+- **Mejoras implementadas:**
+  - **UnixLib (`Source/Windows/UnixLib/FEXUnixLib.cpp`):** inicialización única con `pthread_once` para `FEX_DISABLE_HW_TSO` (`1`/`true`/`yes`/`on`, sin `getenv` repetido ni deriva mid-process) y resolución de `thread_set_x86_64_compat`; estado por pthread en `thread_local` (ligado al ciclo de vida real del pthread en Darwin, evitando Mach traps redundantes en re-invocaciones del mismo hilo); caché atómica de 3 estados (`Unknown`/`Supported`/`Unsupported`) que evita traps redundantes cuando el proceso no tiene soporte sin silenciar fallos posteriores en hilos nuevos si el proceso ya negoció `Supported`; guardia `nullptr` y desactivación idempotente sin fallo en procesos sin entitlement.
+  - **Puente Windows (`Source/Windows/Common/{FEXUnixLib.h,FEXUnixLib.cpp,TSOHandlerConfig.h}` y `ARM64EC`/`WOW64` `Module.cpp`):** centraliza `ConfigureProcessHardwareTSO` y `EnableHardwareTSOForCurrentThread` en `TSOHandlerConfig`, añade `UnixLib::DisableHardwareTSO()`, elimina la segunda sonda redundante en `TSOHandlerConfig::TSOHandlerConfig` tras un fallback a Software TSO (evitando también re-inicializaciones tardías de `DiskCache`), y mantiene activación explícita por hilo (sin omitir por TID numérico ante reciclado de IDs en Windows) con `ERROR_AND_DIE_FMT` fail-fast si un hilo invitado falla cuando el JIT ya omitió barreras SW.
+- **Límites documentados:**
+  - macOS no expone `thread_get_x86_64_compat`; el estado por pthread asume que ningún código ajeno invoca `thread_set_x86_64_compat(0)` sobre hilos invitados de Wine/FEX.
+  - Sin el entitlement `com.apple.developer.cross-architecture-support` (o con `FEX_DISABLE_HW_TSO=1`), FEX degrada automáticamente a Software TSO (`TSOEnabled=1`) con menor rendimiento multihilo.
+  - Si un hilo invitado falla al activar HW TSO después de negociar `SupportsHardwareTSO=true` en `ProcessInit`, el proceso aborta intencionalmente para impedir corrupción silenciosa de memoria; no es seguro degradar en caliente código ya compilado sin barreras.
+  - Las pruebas unitarias locales no sustituyen una medición end-to-end con `wine.app` firmado con el entitlement ni compilación completa de DLLs PE.
+
 ---
 
 ## 2. FEX AOT / CodeCache Persistente en Disco
