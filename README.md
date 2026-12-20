@@ -11,7 +11,7 @@ BlackWine is a native ARM64 Windows compatibility layer for Apple Silicon on mac
 
 ## Install
 
-Download `BlackWine-1.0.0-arm64.dmg` from [GitHub Releases](https://github.com/JoseHuertasDev/blackwine/releases/latest), drag `BlackWine.app` to `Applications`, and open it. The signed ARM64 Wine + FEX + Mullion engine is bundled inside the app (~200–250 MB compressed DMG), with no Homebrew or Rosetta needed.
+Download the ARM64 DMG from [GitHub Releases](https://github.com/JoseHuertasDev/blackwine/releases/latest), drag `BlackWine.app` to `Applications`, and open it. The signed ARM64 Wine + FEX + Mullion engine is bundled inside the app (~200–250 MB compressed DMG), with no Homebrew or Rosetta needed.
 
 ---
 
@@ -71,6 +71,19 @@ zsh scripts/release.sh 1.0.0
 # zsh scripts/package-runtime.sh
 # zsh scripts/release.sh 1.0.0 --no-embed-runtime
 ```
+
+## Publish a beta
+
+Use a clean, full checkout with tags, a prepared Wine and FEX runtime in `BW_HOME` (defaults to `~/.blackwine`), and the clean sources and toolchains pinned in [sources.lock](sources.lock). Use a dedicated build directory if another session is using the runtime. Sign in with GitHub CLI and configure a Developer ID Application identity, the loader provisioning profile and the `blackwine-notary` keychain profile. Override the profile names with `BLACKWINE_LOADER_PROFILE` and `BLACKWINE_NOTARY_PROFILE`.
+
+Commit the release notes under `docs/estado/` using the tag as the filename with a Markdown extension. The first paragraph is the single-line update summary. Push the release commit and run [publish-beta.py](scripts/publish-beta.py) with the exact next version. For example, [beta 5](docs/estado/v0.1.0-beta.5.md) used these commands.
+
+```zsh
+python3 scripts/publish-beta.py 0.1.0-beta.5
+python3 scripts/publish-beta.py 0.1.0-beta.5 --publish
+```
+
+The first command runs preflight checks. Use `--build` to build and notarize locally. The `--publish` command runs the tests, rebuilds Mullion and Alloy, signs and notarizes the release, checks the update ZIP and uploads four assets to a draft. It compares their GitHub digests with the local files before publishing as Latest for the in-app updater. A failed upload can leave a draft for inspection. The script never overwrites a published tag. Signing timestamps and notarization tickets vary between builds.
 
 ## Transparent Anonymous Technical Telemetry
 
