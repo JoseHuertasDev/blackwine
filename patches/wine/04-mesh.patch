@@ -113,7 +113,7 @@ index 5300c2e..219d717 100644
  
      if (pRtlGetNtGlobalFlags)
 diff --git a/dlls/ntdll/heap.c b/dlls/ntdll/heap.c
-index 11046ca..d853450 100644
+index 11046ca..923da55 100644
 --- a/dlls/ntdll/heap.c
 +++ b/dlls/ntdll/heap.c
 @@ -103,6 +103,7 @@ C_ASSERT( sizeof(struct block) == 8 );
@@ -341,7 +341,7 @@ index 11046ca..d853450 100644
 -                    if (next_block( subheap, block )) end -= sizeof(struct block *);
 +                    if (block_get_flags( block ) & BLOCK_FLAG_DECOMMITTED)
 +                    {
-+                        subheap_commit_free_block( heap, subheap, block, next, block_get_size( block ) );
++                        if (!subheap_commit_free_block( heap, subheap, block, next, block_get_size( block ) )) continue;
 +                        block_set_flags( block, BLOCK_FLAG_DECOMMITTED, 0 );
 +                    }
 +                    if (next) end -= sizeof(struct block *);
