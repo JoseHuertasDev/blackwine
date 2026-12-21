@@ -54,3 +54,13 @@ En otra ejecución se midieron dos pausas de 20 y 2 segundos. Los eventos de mac
 En el runtime final, sin el registro temporal de presentaciones, se repitió la aproximación a 41 m durante la explosión de Shocker. El juego siguió en marcha después del ataque. Las pruebas cubren ese punto de la misión, sin completarla.
 
 En beta.7.local.1, durante 35 segundos de balanceo desde una cornisa, se midieron 29,29 FPS y 33 intervalos de más de 50 ms entre 1.025. La medición equivalente de local.2 quedó interrumpida al perder el foco. No permite comparar el balanceo entre ambas versiones.
+
+## Variante experimental beta.7.local.3
+
+Mullion calcula el plazo al enviar el cuadro. Cuando Metal termina, la cola de esa capa espera únicamente el tiempo que falta. Si el plazo ya pasó, solicita la presentación de inmediato. Un número de secuencia y una generación evitan entregar cuadros atrasados después de uno más nuevo o de un cambio a una duración mínima. Se conserva el límite de 22 ms desde el envío.
+
+Se reutilizaron las mismas entradas una sola vez por juego con medición temporal de la solicitud, disponibilidad de la superficie y presentación. Los números proceden de la librería instrumentada. La aplicación local lleva la compilación limpia.
+
+En los diez segundos de Shocker se midieron 26,66 FPS, 29,6 ms de demora media hasta la pantalla y 16 intervalos de más de 50 ms entre 266. El p95 fue de 51,95 ms y el máximo de 68,44 ms. La mayor espera observada en `nextDrawable` fue de 7 ms. En los cuatro intervalos más largos, ninguna adquisición superó el umbral de registro de 2 ms. La frecuencia de los tirones empeoró respecto de local.1 y local.2, aunque cayó el máximo frente a local.2.
+
+En los 35 segundos de combate de Sparking! ZERO se midieron 31,45 FPS, 33,8 ms de demora media hasta la pantalla y cinco intervalos de más de 50 ms entre 1.100. El p95 fue de 36,11 ms y el máximo de 86,24 ms. Esta variante mantiene la mejora de la media sobre local.1 en el combate medido, con mayor variabilidad que local.2. Una pasada por versión no basta para atribuir los cambios a una sola causa.

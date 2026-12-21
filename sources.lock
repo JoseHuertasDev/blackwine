@@ -20,8 +20,8 @@ FEX_COMMIT="9505b583ab4cfa4b7e95e449a4fdcda990ad1256"
 MULLION_FORK_HTTPS="https://github.com/JoseHuertasDev/mullion.git"
 MULLION_FORK_SSH="git@github.com:JoseHuertasDev/mullion.git"
 MULLION_UPSTREAM="https://github.com/dttdrv/mullion.git"
-MULLION_BRANCH="fix/metal-presentation"
-MULLION_COMMIT="616bd43961d116c2923eb9c3f8e880dfa16effdd"
+MULLION_BRANCH="fix/metal-deadline"
+MULLION_COMMIT="d1357b5e609232cb5e18afe3b9404d0ff831333e"
 
 # Alloy Frame Generation helper sources (GPL-3.0; atomic upstream-PR commits on top of v3.0.2)
 ALLOY_FORK_HTTPS="https://github.com/JoseHuertasDev/alloy.git"
