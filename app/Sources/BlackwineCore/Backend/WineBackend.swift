@@ -581,6 +581,11 @@ public struct WineBackend: Sendable {
                     env["MULLION_D3D12_INTERVAL_BOUNDS"] = "1"
                 }
             }
+            if runtime.hasDXMTD3D12 {
+                let hostEnv = ProcessInfo.processInfo.environment
+                env["MULLION_D3D12_HOIST_ARRAY_INDEX"] = hostEnv["MULLION_D3D12_HOIST_ARRAY_INDEX"] ?? "1"
+                env["MULLION_D3D12_CONVERT_GUARDS"] = hostEnv["MULLION_D3D12_CONVERT_GUARDS"] ?? "1"
+            }
             if runtime.hasFidelityFXStandIn {
                 env["WINEDLLOVERRIDES"] = Self.mergeDLLOverrides(env["WINEDLLOVERRIDES"], adding: "amd_fidelityfx_dx12=b")
                 notes.append("FSR 3.1 → MetalFX Temporal activo")

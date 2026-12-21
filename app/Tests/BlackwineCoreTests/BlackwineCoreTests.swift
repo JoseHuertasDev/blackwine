@@ -1216,6 +1216,97 @@ struct BlackwineCoreTests {
         #expect(zeroCmd.environment["DYLD_INSERT_LIBRARIES"] == nil)
     }
 
+    @Test("WineBackend enables D3D12 Mullion hoist/guard flags by default and respects explicit overrides")
+    func mullionD3D12HoistAndGuardDefaults() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("bw-mullion-flags-\(UUID().uuidString)", isDirectory: true)
+        let prefixDir = tmp.appendingPathComponent("prefix", isDirectory: true)
+        let gameDir = tmp.appendingPathComponent("game", isDirectory: true)
+        let rtRoot = tmp.appendingPathComponent("runtime", isDirectory: true)
+        let rtBin = rtRoot.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: prefixDir.appendingPathComponent("drive_c"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: gameDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: rtBin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let wineBin = rtBin.appendingPathComponent("wine")
+        try Data("#!/bin/sh\n".utf8).write(to: wineBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wineBin.path)
+        try Data("WINE REGISTRY Version 2\n".utf8).write(to: prefixDir.appendingPathComponent("system.reg"))
+
+        let targetExe = gameDir.appendingPathComponent("TestGame.exe")
+        var pe = Data(repeating: 0, count: 0x200)
+        pe[0] = 0x4D; pe[1] = 0x5A
+        pe[0x3C] = 0x80
+        pe[0x80] = 0x50; pe[0x81] = 0x45; pe[0x82] = 0x00; pe[0x83] = 0x00
+        pe[0x84] = 0x64; pe[0x85] = 0x86
+        pe[0x94] = 0xF0; pe[0x95] = 0x00
+        pe[0x98] = 0x0B; pe[0x99] = 0x02
+        try pe.write(to: targetExe)
+
+        let d3d12Runtime = WineRuntime(
+            source: .custom,
+            root: rtRoot,
+            wineBinary: wineBin,
+            version: "12.0",
+            architectures: [.arm64],
+            hasDXMT: true,
+            hasDXMTD3D12: true,
+            hasMetal4: true
+        )
+        let dx11OnlyRuntime = WineRuntime(
+            source: .custom,
+            root: rtRoot,
+            wineBinary: wineBin,
+            version: "12.0",
+            architectures: [.arm64],
+            hasDXMT: true,
+            hasDXMTD3D12: false,
+            hasMetal4: false
+        )
+        let prefix = WinePrefix(name: "Test", path: prefixDir)
+        let baseApp = WindowsApp(
+            name: "Test Game",
+            kind: .game,
+            folder: gameDir,
+            executableRelativePath: "TestGame.exe",
+            prefixID: prefix.id
+        )
+
+        // Enabled by default on D3D12 Mullion across Apple Silicon generations and app kinds.
+        for gen in [AppleSiliconGeneration.m1, .m3, .m4OrNewer] {
+            let backend = WineBackend(hostSilicon: gen)
+            let gameCmd = try backend.launchCommand(for: baseApp, prefix: prefix, runtime: d3d12Runtime)
+            #expect(gameCmd.environment["MULLION_D3D12_HOIST_ARRAY_INDEX"] == "1")
+            #expect(gameCmd.environment["MULLION_D3D12_CONVERT_GUARDS"] == "1")
+
+            var utilityApp = baseApp
+            utilityApp.kind = .application
+            let appCmd = try backend.launchCommand(for: utilityApp, prefix: prefix, runtime: d3d12Runtime)
+            #expect(appCmd.environment["MULLION_D3D12_HOIST_ARRAY_INDEX"] == "1")
+            #expect(appCmd.environment["MULLION_D3D12_CONVERT_GUARDS"] == "1")
+        }
+
+        // Not set when the runtime does not provide D3D12 Mullion.
+        let m1Backend = WineBackend(hostSilicon: .m1)
+        let dx11Cmd = try m1Backend.launchCommand(for: baseApp, prefix: prefix, runtime: dx11OnlyRuntime)
+        #expect(dx11Cmd.environment["MULLION_D3D12_HOIST_ARRAY_INDEX"] == nil)
+        #expect(dx11Cmd.environment["MULLION_D3D12_CONVERT_GUARDS"] == nil)
+
+        // Explicit per-app overrides are respected individually and together.
+        var hoistOff = baseApp
+        hoistOff.environment["MULLION_D3D12_HOIST_ARRAY_INDEX"] = "0"
+        let hoistOffCmd = try m1Backend.launchCommand(for: hoistOff, prefix: prefix, runtime: d3d12Runtime)
+        #expect(hoistOffCmd.environment["MULLION_D3D12_HOIST_ARRAY_INDEX"] == "0")
+        #expect(hoistOffCmd.environment["MULLION_D3D12_CONVERT_GUARDS"] == "1")
+
+        var bothOff = baseApp
+        bothOff.environment["MULLION_D3D12_HOIST_ARRAY_INDEX"] = "0"
+        bothOff.environment["MULLION_D3D12_CONVERT_GUARDS"] = "0"
+        let bothOffCmd = try WineBackend(hostSilicon: .m4OrNewer).launchCommand(for: bothOff, prefix: prefix, runtime: d3d12Runtime)
+        #expect(bothOffCmd.environment["MULLION_D3D12_HOIST_ARRAY_INDEX"] == "0")
+        #expect(bothOffCmd.environment["MULLION_D3D12_CONVERT_GUARDS"] == "0")
+    }
+
     @Test("syncCoreRuntimeDLLs refreshes stale FEX and Mullion DLLs in existing prefixes")
     func syncCoreRuntimeDLLsRefreshesStaleFiles() throws {
         let fm = FileManager.default
