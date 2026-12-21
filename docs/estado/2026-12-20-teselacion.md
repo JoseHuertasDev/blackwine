@@ -2,12 +2,55 @@
 
 [Mullion](https://github.com/JoseHuertasDev/mullion/compare/d1d022b5c44c3735cf10bd1d8102c9fe8b1f03a3...c97064c5ad6c18414ff5ebb4b93739f58f359307) limita a 16 partes por encoder los dibujos grandes de teselación que ya subdivide por instancias y pueden separarse sin romper dependencias. El compilador agrupa parches triangulares consecutivos de la misma plantilla conservando geometría, orden e identificadores. La versión de la caché pasa de 192 a 193. La primera carga puede tardar más.
 
-En M1, M2 y M3, BlackWine activa la presentación espaciada para juegos con un runtime que admite D3D12. El reloj se aplica a presentaciones inmediatas y se omite al solicitar generación de cuadros. Cada capa reserva como máximo un intervalo medio de cuadro, con un límite de 22 ms de espera programada. La demora total hasta la pantalla puede ser mayor. Para priorizar la respuesta de los controles, definir `MULLION_FRAME_PACING=0` en el entorno del juego y volver a abrirlo.
+En M1, M2 y M3, BlackWine activa la presentación espaciada para juegos con un runtime que admite D3D12. El reloj se aplica a presentaciones inmediatas y se omite al solicitar generación de cuadros. Cada capa calcula una hora de presentación al enviar el cuadro. La reserva desde ese instante se limita a un intervalo medio de cuadro y a 22 ms. El trabajo de la GPU consume esa reserva. Si el cuadro llega tarde, Metal puede presentarlo en cuanto esté listo. La demora total hasta la pantalla puede ser mayor. Para priorizar la respuesta de los controles, definir `MULLION_FRAME_PACING=0` en el entorno del juego y volver a abrirlo.
 
-## Mediciones en M1
+## Mediciones iniciales de beta.7 en M1
 
 El ensayo de triángulos pasó de 42,74 a 29,16 ms de mediana por tanda en 24 muestras por versión, con los mismos píxeles de referencia. La mejora corresponde a esa carga de geometría.
 
 Al girar la cámara en la misma calle, con el cambio de estabilidad se midieron 50 intervalos de más de 50 ms entre 2.586. Con los tres cambios hubo 7 entre 3.364 en las primeras dos pasadas, incluida una pausa de 633 ms cuya causa quedó abierta. En dos repeticiones con la caché caliente hubo 0 entre 2.617. La demora media desde el envío a Metal hasta la pantalla fue de 18,9 ms con el cambio de estabilidad y 41,4 ms en las repeticiones. La medición excluye el tiempo anterior al envío, incluido el del control.
 
 En movimiento por la ciudad hubo 4 intervalos de más de 50 ms entre 1.063. La duración de las pasadas, la carga de compilación y el tráfico variaron. Quedan pendientes las sesiones largas y la validación en M2 y M3.
+
+## Prueba local de beta.7.local.2 en M1
+
+La revisión anterior retenía el drawable terminado hasta que venciera un temporizador en una cola de CPU. Ahora se programa la presentación en el propio command buffer de Metal. Se conserva el cálculo adaptativo por capa y se reinicia al pasar a una duración mínima explícita. Se mantienen los cambios de teselación y la versión de caché 193.
+
+Probamos los dos juegos a 1440 × 900 en D3D12 y Metal 3 sin generación de cuadros. Se usaron copias de las partidas y entradas de teclado y ratón mediante SendInput. La instrumentación temporal de las dos versiones registró las presentaciones efectivas con `MTLDrawable.presentedTime`. El tiempo hasta pantalla empieza al solicitar la presentación a Metal. La lectura del control ocurre antes.
+
+### Dragon Ball Sparking! ZERO
+
+Entrenamiento de Gohan contra Vegeta en el Torneo de las Artes Marciales, sin MetalFX. Primeros 35 segundos de cada secuencia de ataques y desplazamientos.
+
+| Versión | Pasada | FPS | p95 | Intervalos > 50 ms | Máximo | Media hasta pantalla |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| beta.7.local.1 | 1 | 27,54 | 41,97 ms | 13 | 191,25 ms | 59,6 ms |
+| beta.7.local.2 | 1 | 31,36 | 33,33 ms | 0 | 50,00 ms | 41,8 ms |
+| beta.7.local.1 | 2 | 29,70 | 39,41 ms | 1 | 64,39 ms | 57,2 ms |
+| beta.7.local.2 | 2 | 35,37 | 33,33 ms | 1 | 116,66 ms | 37,7 ms |
+| beta.7.local.2 | 3 | 32,70 | 33,33 ms | 2 | 116,66 ms | 39,5 ms |
+
+La primera pasada incluyó comprobaciones visuales. Hubo unos segundos de superposición de entradas al inicio de la segunda pasada de local.2. La tercera se hizo por separado. El estado del combate y las compilaciones de pipelines variaron entre pasadas.
+
+### Spider-Man Remastered
+
+Con MetalFX, en 30 segundos de giros de cámara en la calle, local.2 registró 1.059 intervalos entre presentaciones y uno de más de 50 ms. En beta.5, los contadores agregados del juego dieron 1.066 envíos y dos intervalos de más de 50 ms. Los contadores de ambas pruebas miden etapas distintas.
+
+En una pasada con capturas, el marcador de Shocker indicó 41 m antes de la explosión y 42 y 44 m durante el ataque. El juego siguió presentando cuadros. En esa pasada hubo 10 intervalos de más de 50 ms en diez segundos, con un máximo de 83,33 ms.
+
+Repetimos la persecución dos veces por versión sin capturas durante las muestras. En cada reintento usamos los diez segundos que comienzan 11 segundos después del marcador de guardado `control 36`. El recorrido puede variar con el tiempo de respuesta de cada ejecución.
+
+| Versión | Pasada | FPS | Intervalos > 50 ms | Máximo | Media hasta pantalla |
+| --- | --- | ---: | ---: | ---: | ---: |
+| beta.7.local.1 | 1 | 27,18 | 11 | 66,67 ms | 50,4 ms |
+| beta.7.local.2 | 1 | 27,29 | 12 | 133,33 ms | 30,4 ms |
+| beta.7.local.1 | 2 | 26,44 | 7 | 67,84 ms | 50,3 ms |
+| beta.7.local.2 | 2 | 27,14 | 9 | 100,00 ms | 31,3 ms |
+
+La demora media cayó unos 20 ms en esta escena y el p95 quedó en 50 ms en las cuatro muestras. Los intervalos más largos empeoraron. El de 133 ms incluyó 129 ms entre solicitudes de presentación. La cinemática previa también presentó saltos de más de 100 ms. Falta aislar la causa de esas demoras.
+
+En otra ejecución se midieron dos pausas de 20 y 2 segundos. Los eventos de macOS de pérdida y recuperación de foco coinciden con ambas pausas. El congelamiento en primer plano sigue sin reproducirse. Con Metal Capture activo hubo un fallo de Wine al cerrar el juego, fuera de las muestras. Las mediciones corresponden a un M1 y sesiones cortas.
+
+En el runtime final, sin el registro temporal de presentaciones, se repitió la aproximación a 41 m durante la explosión de Shocker. El juego siguió en marcha después del ataque. Las pruebas cubren ese punto de la misión, sin completarla.
+
+En beta.7.local.1, durante 35 segundos de balanceo desde una cornisa, se midieron 29,29 FPS y 33 intervalos de más de 50 ms entre 1.025. La medición equivalente de local.2 quedó interrumpida al perder el foco. No permite comparar el balanceo entre ambas versiones.
