@@ -20,8 +20,8 @@ FEX_COMMIT="9505b583ab4cfa4b7e95e449a4fdcda990ad1256"
 MULLION_FORK_HTTPS="https://github.com/JoseHuertasDev/mullion.git"
 MULLION_FORK_SSH="git@github.com:JoseHuertasDev/mullion.git"
 MULLION_UPSTREAM="https://github.com/dttdrv/mullion.git"
-MULLION_BRANCH="fix/metal-buffer-reuse"
-MULLION_COMMIT="f5d6252c9ac02c03ab0535a8c6e1d121650beed8"
+MULLION_BRANCH="main"
+MULLION_COMMIT="09e499b573c676f7e41cf0c93bf192b1f08c978e"
 
 # Alloy Frame Generation helper sources (GPL-3.0; atomic upstream-PR commits on top of v3.0.2)
 ALLOY_FORK_HTTPS="https://github.com/JoseHuertasDev/alloy.git"

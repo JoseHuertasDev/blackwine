@@ -89,3 +89,22 @@ Una pasada por juego con los controles guardados y la misma instrumentación de 
 El cambio redujo los intervalos largos en ambas pasadas frente a local.4. En Shocker, local.1 ya había registrado entre 7 y 11 intervalos largos en esa misma ventana. La mejora más clara frente a local.1 es el tiempo desde la solicitud hasta la presentación. La huella máxima del proceso en Spider-Man fue de 8.624 MB frente a 8.539 MB en local.4. Los datos no demuestran menor consumo total de memoria. La cantidad de pipelines compilados y la ejecución del recorrido variaron.
 
 La aplicación local incorpora la misma DLL D3D12Core que se probó en ambos juegos. WineMetal se compiló sin el registro temporal de tiempos. Se comprobaron la firma y el arranque del cargador. El paso de la explosión a 41 m se documentó con local.2. No se midió de nuevo la distancia exacta con local.5 ni se verificó una sesión prolongada en la ciudad. El congelamiento en primer plano sigue sin reproducirse.
+
+## Empaquetado de teselación y persistencia de caché en beta.7.local.6
+
+A partir de trazas `MULLION_DIAG=profile` y análisis del caché SQLite (`shaders_400.v193.db`) durante el balanceo de 35 s en ciudad de Spider-Man Remastered en M1 (16 GB, D3D12, Metal 3, 1440 × 900, MetalFX activo), se identificaron y corrigieron tres causas de tirones sin excepciones por ejecutable:
+
+1. **Empaquetado de teselación hasta 16 partes por encoder** (`1a5cb824`): en lugar de cerrar y reabrir el render pass antes y después de cada draw teselado subdividido (lo que generaba 18 pases consecutivos sobre los mismos destinos 512 × 512 de cubemap y más de 37.000 splits en 35 s), `D3D12RenderEncoderData::patch_parts` acumula partes subdivididas entre draws consecutivos y sólo cierra con barrera `Ordered` al alcanzar `kMaxPatchPartsPerEncoder` (16). El mismo límite se verifica en todos los *joins* de `D3D12CommandQueue` (listas, coalescing Render/Blit y marcadores de timestamps). En traza de perfilado, los renders de cubemap teselados bajaron un 67,3 % (de 11.108 a 3.633, pasando de 18 pases consecutivos a 4).
+2. **Persistencia de flags de vistas en `pipeline replay`** (`09e499b5`): `kRecordedSamplers` incluye ahora todos los flags de `kSamplerEmulations` (incluidos `NO_UNBOUND_TEXTURE` y el resto de flags de *texture views*) y `MarkViewEmulation` los registra mediante `NeedSamplerEmulations` en el almacén por ejecutable. En Spider-Man, el precalentamiento al arrancar bajó de 5.284 pipelines reconstruidos (11,8 s) a **0 pipelines (1,6 s)**; en Sparking! ZERO bajó de 118 a **0 pipelines (0,8–1,0 s)**.
+3. **Topes S3-FIFO ampliados** (`09e499b5`): se elevaron los límites por defecto de reflexiones (`4096 -> 16384`), funciones retenidas (`1024 / 64 MiB -> 4096 / 128 MiB`) y memoización de digests (`8192 / 64 MiB -> 16384 / 128 MiB`).
+
+### Mediciones en M1 (beta.7.local.6, `MULLION_FRAME_PACING=1`)
+
+| Juego | Escena / versión | FPS | p50 | p95 | p99 | > 50 ms | > 65 ms | Máximo | Media hasta pantalla | `pipeline replay` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Spider-Man | Ciudad 35 s, `local.5` (2 pasadas) | 28,70–28,87 | 33,33 ms | 51,39–56,52 ms | 66,08–66,66 ms | 71–110 | 13–27 | 83,33–212,51 ms | 27,3–28,3 ms | 5.282–5.284 hechos (11,1–11,8 s) |
+| Spider-Man | Ciudad 35 s, `local.6` (4 pasadas) | 28,69–29,07 | 33,33–33,44 ms | 49,74–52,47 ms | 58,21–66,66 ms | 53–78 (prom. 68,5) | 2–15 (prom. 6,5) | 78,96–169,79 ms | 24,0–28,9 ms | 0 hechos (1,6–1,7 s en régimen) |
+| Spider-Man | Ciudad 35 s, `local.6` control `PACE=0` | 29,28 | 32,29 ms | 56,88 ms | 66,67 ms | 115 | 30 | 144,38 ms | 20,2 ms | 0 hechos |
+| Sparking! ZERO | Combate real 80 s (`sz_user`, `local.6`) | 43,20 | 21,63 ms | 33,70 ms | 35,53 ms | 7 / 3.455 | 5 / 3.455 | 236,60 ms | 27,8 ms | 0 hechos (0,82 s) |
+
+El control con `MULLION_FRAME_PACING=0` empeoró la regularidad en Spider-Man (30 intervalos > 65 ms frente a 2–15 con `PACE=1`), por lo que se mantiene el valor por defecto `MULLION_FRAME_PACING=1` en `WineBackend.swift`. Los tests unitarios de host (`s3fifo`, `buffer_pool`, `frame_pacing`, `pacing`, `render_pass_tile`, `olla`) pasaron todos. Queda verificar específicamente la persecución de Shocker (`< 45 m`) sobre el paquete limpio `beta.7.local.6` antes de publicar.
