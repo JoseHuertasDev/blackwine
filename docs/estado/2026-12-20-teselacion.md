@@ -72,3 +72,20 @@ En beta.7.local.4, al terminar un cuadro se entrega primero el que quedaba pendi
 Se hizo una sola pasada con la misma secuencia de controles por juego y la instrumentación temporal. En Shocker, durante diez segundos, se observaron 26,11 FPS, 30,2 ms de demora media entre solicitud y presentación, p95 de 53,12 ms y 16 intervalos mayores de 50 ms entre 260. El máximo fue de 83,33 ms. En esa ventana no se registró ninguna espera de más de 2 ms en `nextDrawable`. La frecuencia de tirones no mejoró con respecto a local.3.
 
 En Sparking! ZERO se observaron 31,03 FPS, 33,1 ms de demora media hasta la pantalla y cuatro intervalos de más de 50 ms entre 1.086 en 35 segundos. El p95 fue de 37,32 ms y el máximo de 198,50 ms. El resultado conserva parte de la mejora de la media frente a local.1, pero supera su peor intervalo registrado. Ninguna de estas pasadas confirma que se haya eliminado el congelamiento.
+
+## Cambio de asignación de memoria en beta.7.local.5
+
+Mullion limita el uso de la reserva compartida de buffers D3D12 a recursos que permiten contenido inicial indefinido mediante `D3D12_HEAP_FLAG_CREATE_NOT_ZEROED`. Los demás toman el camino de asignación individual. En buffers privados se evita consumir únicamente rangos vírgenes de bloques donde quedan recursos vivos. En buffers visibles para CPU se evita limpiar un rango reutilizado de forma síncrona. Las restricciones sobre los recursos compartidos y no residentes siguen vigentes. Se conservan los cambios de teselación y la presentación de local.4. No hay excepciones por ejecutable.
+
+Una pasada por juego con los controles guardados y la misma instrumentación de local.4. El tramo de Shocker empieza 11 segundos después de la marca de presentación asociada al punto de control y dura diez segundos. El combate de Sparking! ZERO se mide desde el inicio de las entradas.
+
+| Juego | Versión | FPS | p95 | Intervalos > 50 ms | Máximo | Media hasta pantalla | PSO nuevos |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Spider-Man | local.4 | 26,11 | 53,12 ms | 16 de 260 | 83,33 ms | 30,2 ms | 47 |
+| Spider-Man | local.5 | 26,71 | 46,95 ms | 7 de 266 | 61,27 ms | 26,1 ms | 28 |
+| Sparking! ZERO | local.4 | 31,03 | 37,32 ms | 4 de 1.086 | 198,50 ms | 33,1 ms | 60 |
+| Sparking! ZERO | local.5 | 31,81 | 36,21 ms | 1 de 1.113 | 69,34 ms | 33,3 ms | 63 |
+
+El cambio redujo los intervalos largos en ambas pasadas frente a local.4. En Shocker, local.1 ya había registrado entre 7 y 11 intervalos largos en esa misma ventana. La mejora más clara frente a local.1 es el tiempo desde la solicitud hasta la presentación. La huella máxima del proceso en Spider-Man fue de 8.624 MB frente a 8.539 MB en local.4. Los datos no demuestran menor consumo total de memoria. La cantidad de pipelines compilados y la ejecución del recorrido variaron.
+
+La aplicación local incorpora la misma DLL D3D12Core que se probó en ambos juegos. WineMetal se compiló sin el registro temporal de tiempos. Se comprobaron la firma y el arranque del cargador. El paso de la explosión a 41 m se documentó con local.2. No se midió de nuevo la distancia exacta con local.5 ni se verificó una sesión prolongada en la ciudad. El congelamiento en primer plano sigue sin reproducirse.
