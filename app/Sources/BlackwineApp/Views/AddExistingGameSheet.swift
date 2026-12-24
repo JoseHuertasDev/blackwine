@@ -304,8 +304,8 @@ struct AddExistingGameSheet: View {
                         }
                     }
                     if route == .direct {
-                        Text(model.t(en: "BlackWine runs the EXE directly in its own environment.",
-                                     es: "BlackWine abre el EXE directamente en su propio entorno."))
+                        Text(model.t(en: "BlackWine opens the EXE directly.",
+                                     es: "BlackWine abre el EXE directamente."))
                             .font(.callout).foregroundStyle(.secondary)
                     } else if case .steam = route {
                         Text(model.t(en: "Steam will launch this game using its shortcut and settings.",

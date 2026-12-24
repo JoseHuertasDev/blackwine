@@ -106,6 +106,32 @@ struct AppLibraryPersistenceTests {
         }
     }
 
+    @Test func sharedInstallationReusesSteamAndOpensExistingPortableGamesThere() throws {
+        try withLibrary { _, _, game in
+            let manager = PrefixManager(storageRoot: game.folder)
+            let portable = try manager.createPrefix(name: "Portable", runtimeID: nil)
+            let steam = try manager.createPrefix(name: "Steam", runtimeID: nil)
+            let steamFolder = steam.driveC.appendingPathComponent("Program Files (x86)/Steam")
+            try FileManager.default.createDirectory(at: steamFolder, withIntermediateDirectories: true)
+            try Data().write(to: steamFolder.appendingPathComponent("steam.exe"))
+            try Data().write(to: steam.path.appendingPathComponent("system.reg"))
+
+            var external = game
+            external.prefixID = portable.id
+            let shared = try manager.sharedWindowsPrefix(runtimeID: nil)
+            #expect(shared.id == steam.id)
+            #expect(try manager.launchPrefix(for: external, runtimeID: nil) == shared)
+            let reloaded = try PrefixManager(storageRoot: game.folder).sharedWindowsPrefix(runtimeID: nil)
+            #expect(reloaded.id == shared.id)
+            #expect(reloaded.sharedWindows == true)
+
+            var installed = game
+            installed.prefixID = portable.id
+            installed.folder = portable.driveC
+            #expect(try manager.launchPrefix(for: installed, runtimeID: nil) == portable)
+        }
+    }
+
     @Test func protectingSharedPortableAndOutsideEnvironments() throws {
         try withLibrary { _, _, game in
             let root = game.folder

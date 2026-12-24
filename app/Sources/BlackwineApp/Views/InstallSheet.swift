@@ -15,6 +15,11 @@ struct InstallSheet: View {
     @State private var treatAsInstaller: Bool
     @State private var createShortcut: Bool
     @State private var previewIcon: NSImage?
+    @State private var installWithoutRegistration = false
+
+    private var installsComponent: Bool {
+        treatAsInstaller && installWithoutRegistration
+    }
 
     private var isNameEmpty: Bool {
         appName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -46,8 +51,8 @@ struct InstallSheet: View {
 
                     Text(treatAsInstaller
                         ? model.t(
-                            en: "Installs in a separate Windows environment.",
-                            es: "Se instala en un entorno de Windows separado."
+                            en: "Installed apps share Windows dependencies.",
+                            es: "Las apps instaladas comparten las dependencias de Windows."
                         )
                         : model.t(
                             en: "Open once or keep it in your Library.",
@@ -125,13 +130,20 @@ struct InstallSheet: View {
                         .pickerStyle(.segmented)
                     }
 
+                    if treatAsInstaller {
+                        Toggle(model.t(en: "Install a dependency", es: "Instalar una dependencia"),
+                               isOn: $installWithoutRegistration)
+                    }
+
                     #if !STEAM_LAB
-                    Toggle(
-                        model.t(en: "Add to Applications", es: "Agregar a mis Aplicaciones"),
-                        isOn: $createShortcut
-                    )
-                    .font(BWTypography.body)
-                    .tint(BWTheme.ember)
+                    if !installsComponent {
+                        Toggle(
+                            model.t(en: "Add to Applications", es: "Agregar a mis Aplicaciones"),
+                            isOn: $createShortcut
+                        )
+                        .font(BWTypography.body)
+                        .tint(BWTheme.ember)
+                    }
                     #endif
                 }
 
@@ -161,7 +173,8 @@ struct InstallSheet: View {
                             name: trimmed.isEmpty ? analysis.suggestedName : trimmed,
                             asInstaller: treatAsInstaller,
                             createMacShortcut: createShortcut,
-                            preferShortcutName: !userEditedName
+                            preferShortcutName: !userEditedName,
+                            installWithoutRegistration: installsComponent
                         )
                     }
                     .buttonStyle(BWPressButtonStyle(variant: .primary))
@@ -282,8 +295,8 @@ struct InstallationActivity: View {
     private var explanation: String {
         switch model.installStage {
         case .installing, .checking:
-            model.t(en: "Check the installer for another step. If it has closed, BlackWine will keep checking for the installed app.",
-                    es: "Revisá si el instalador pide otro paso. Si ya se cerró, BlackWine seguirá buscando la app instalada.")
+            model.t(en: "Check the installer for any remaining steps.",
+                    es: "Revisá si el instalador pide algún paso más.")
         case .adding:
             model.t(en: "Preparing the icon and saving the Library entry.", es: "Preparando el ícono y guardando la entrada en Biblioteca.")
         default:

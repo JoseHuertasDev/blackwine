@@ -121,7 +121,8 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
         let snap = launchBox.snapshot()
         Task { @MainActor [weak self] in
             await Task.detached(priority: .userInitiated) {
-                if let prefix = snap.prefix, let runtime = snap.runtime, let backend = snap.backend {
+                if let prefix = snap.prefix, prefix.sharedWindows != true,
+                   let runtime = snap.runtime, let backend = snap.backend {
                     let endSession = LaunchSession(command: backend.endSessionCommand(prefix: prefix, runtime: runtime))
                     try? endSession.start()
                     endSession.waitUntilExit(timeout: 3.0)
@@ -193,13 +194,7 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
                 await MainActor.run { self.finishAndQuit(code: code ?? 1) }
                 return
             }
-            let prefix: WinePrefix?
-            if let pid = app.prefixID {
-                prefix = prefixManager.prefix(id: pid)
-            } else {
-                prefix = try? prefixManager.sharedPortablePrefix(runtimeID: runtime.id)
-            }
-            guard let prefix else {
+            guard let prefix = try? prefixManager.launchPrefix(for: app, runtimeID: runtime.id) else {
                 await MainActor.run {
                     self.finishAndQuit(code: 1)
                 }

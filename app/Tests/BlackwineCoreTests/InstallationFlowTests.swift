@@ -106,9 +106,11 @@ struct InstallationFlowTests {
                     try f.writeLink()
                 }
             },
-            processes: { _ in
-                [f.process(#""C:\Client\steam.exe" -silent"#),
-                 f.process(#"C:\Client\bin\cef\steamwebhelper.exe"#, pid: 43)]
+            processes: { tick in
+                let alreadyRunning = f.process(#"C:\Games\another-game.exe"#, pid: 41)
+                guard tick > 0 else { return [alreadyRunning] }
+                return [alreadyRunning, f.process(#""C:\Client\steam.exe" -silent"#),
+                        f.process(#"C:\Client\bin\cef\steamwebhelper.exe"#, pid: 43)]
             }
         )
         #expect(f.ticks == 10)
@@ -143,7 +145,7 @@ struct InstallationFlowTests {
                     #expect(f.registrations == 0)
                 }
             },
-            processes: { $0 <= 8 ? [f.process(#"C:\windows\system32\msiexec.exe"#)] : [] }
+            processes: { (1...8).contains($0) ? [f.process(#"C:\windows\system32\msiexec.exe"#)] : [] }
         )
         #expect(f.ticks == 13)
         #expect(entry.app.name == "Manual")

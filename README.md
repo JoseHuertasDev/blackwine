@@ -18,7 +18,8 @@ Download the ARM64 DMG from [GitHub Releases](https://github.com/JoseHuertasDev/
 ## Highlights
 
 - **Native ARM64 stack:** Runs Windows apps through ARM64/ARM64EC Wine 12+, FEX with Hardware TSO and a persistent AOT cache, and Mullion/DXMT directly on Apple Metal 4 and Metal 3.2.
-- **Folder import and Finder installers:** Drop an already-installed game folder (without moving or modifying its files) or double-click any `.exe` or `.msi` installer to create an isolated environment and a launcher in `~/Applications/BlackWine/`.
+- **Folder import and Finder installers:** Drop an already-installed game folder (without moving or modifying its files) or double-click any `.exe` or `.msi` installer to install into the shared Windows system and create a launcher in `~/Applications/BlackWine/`.
+- **Shared dependencies:** Choose **Install a dependency** for a Windows redistributable. Programs in the shared Windows system use the same installed dependencies and Steam client.
 - **Bilingual UI (English and Español):** Matches your macOS language automatically and switches live in onboarding or Settings.
 - **Hardware and live condition checks:** Verifies chip, macOS version, RAM, and disk space at startup, flags Low Power Mode, battery power, or thermal throttling during sessions, and bundles an in-app Graphics & Performance Guide.
 - **Crash diagnostics:** Surfaces troubleshooting hints when a Windows process exits unexpectedly, runs out of memory, or misses a DLL.

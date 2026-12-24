@@ -54,7 +54,7 @@ extension AppInstaller {
     }
 }
 
-/// Only used in the new, isolated setup prefix, after successful root exit.
+/// Tracks the processes started during setup after successful root exit.
 /// Neither pipe EOF nor the presence of a shortcut proves that setup finished.
 struct InstallationMonitor {
     enum Phase: Equatable {

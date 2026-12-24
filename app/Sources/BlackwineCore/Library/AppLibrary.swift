@@ -61,7 +61,7 @@ public extension AppLibrary {
 
     static func canTrashEnvironment(of app: WindowsApp, prefix: WinePrefix, root: URL, entries: [WindowsApp]) -> Bool {
         let folder = prefix.path.resolvingSymlinksInPath()
-        guard app.detectedStore == nil, app.prefixID == prefix.id, prefix.name != "Portable",
+        guard app.detectedStore == nil, app.prefixID == prefix.id, prefix.name != "Portable", prefix.sharedWindows != true,
               (try? prefix.path.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
               folder.deletingLastPathComponent().path == root.resolvingSymlinksInPath().appendingPathComponent("Prefixes").path
         else { return false }

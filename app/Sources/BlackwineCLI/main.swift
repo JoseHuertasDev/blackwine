@@ -223,7 +223,7 @@ struct BlackwineCLI {
                                                  runtime: runtime, logLevel: settings.logLevel, extraFiles: extraFiles))
             } catch { fail(error.localizedDescription) }
         }
-        guard let prefix = (app.prefixID.flatMap { prefixManager.prefix(id: $0) }) ?? (try? prefixManager.sharedPortablePrefix(runtimeID: runtime.id)) else {
+        guard let prefix = try? prefixManager.launchPrefix(for: app, runtimeID: runtime.id) else {
             fail("Could not resolve application environment.")
         }
 
@@ -253,7 +253,7 @@ struct BlackwineCLI {
         let prefixManager = PrefixManager()
         guard let runtime = backend.discoverRuntime(probeVersion: false) else { fail("BlackWine ARM64 runtime not found.") }
         do {
-            let prefix = try prefixManager.sharedPortablePrefix(runtimeID: runtime.id)
+            let prefix = try prefixManager.sharedWindowsPrefix(runtimeID: runtime.id)
             try await backend.ensurePrefixReady(prefix, runtime: runtime)
             let temp = WindowsApp(
                 name: WindowsEntryClassifier.suggestedName(for: exe),

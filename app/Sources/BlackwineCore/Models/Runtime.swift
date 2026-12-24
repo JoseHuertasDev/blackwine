@@ -208,6 +208,7 @@ public struct WinePrefix: Codable, Identifiable, Hashable, Sendable {
     public var path: URL
     public var runtimeID: String?
     public var createdAt: Date
+    public var sharedWindows: Bool?
 
     public init(id: UUID = UUID(), name: String, path: URL, runtimeID: String? = nil, createdAt: Date = Date()) {
         self.id = id

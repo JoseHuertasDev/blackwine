@@ -281,13 +281,7 @@ struct BlackwineApp: App {
                                                     runtime: runtime, logLevel: settings.logLevel, extraFiles: extraFiles)
             exit(code ?? 1)
         }
-        let prefix: WinePrefix?
-        if let pid = app.prefixID {
-            prefix = prefixManager.prefix(id: pid)
-        } else {
-            prefix = try? prefixManager.sharedPortablePrefix(runtimeID: runtime.id)
-        }
-        guard let prefix else { return }
+        guard let prefix = try? prefixManager.launchPrefix(for: app, runtimeID: runtime.id) else { return }
         if !prefix.isInitialized() || prefix.needsRuntimeUpdate(for: runtime),
            let initCmd = try? backend.initializePrefixCommand(prefix: prefix, runtime: runtime) {
             let initSession = LaunchSession(command: initCmd)

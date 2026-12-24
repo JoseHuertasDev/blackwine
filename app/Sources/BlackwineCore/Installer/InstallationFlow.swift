@@ -71,12 +71,14 @@ extension AppInstaller {
         register: (WindowsApp) throws -> Void
     ) async throws -> InstalledEntry {
         let before = snapshot(of: prefix)
+        let existingProcesses = processes() ?? []
         await progress(.installing)
         let exit = try await setup()
         try validateSetupExit(exit)
         await progress(.checking)
         let installation = try await detectCompletion(
-            tick: tick, processes: processes,
+            tick: tick,
+            processes: { processes()?.filter { !existingProcesses.contains($0) } },
             scan: { detectInstalledCandidates(before: before, after: snapshot(of: prefix), prefix: prefix) }
         )
         let best = installation.candidate

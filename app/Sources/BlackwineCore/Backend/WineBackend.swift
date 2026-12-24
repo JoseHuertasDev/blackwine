@@ -701,7 +701,8 @@ public struct WineBackend: Sendable {
 
     public func cleanupOrphanedPrefixProcessesIfIdle(prefix: WinePrefix, runtime: WineRuntime) {
         let prefixPath = prefix.path.path
-        guard !PrefixProcessInspector.hasInteractiveProcess(inPrefix: prefixPath),
+        guard prefix.sharedWindows != true,
+              !PrefixProcessInspector.hasInteractiveProcess(inPrefix: prefixPath),
               !PrefixProcessInspector.processes(inPrefix: prefixPath).isEmpty else {
             return
         }

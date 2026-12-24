@@ -22,6 +22,10 @@ public final class PrefixManager: @unchecked Sendable {
     }
 
     public func createPrefix(name: String, runtimeID: String?) throws -> WinePrefix {
+        try lock.withLock { try createPrefixLocked(name: name, runtimeID: runtimeID) }
+    }
+
+    private func createPrefixLocked(name: String, runtimeID: String?, shared: Bool = false) throws -> WinePrefix {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = UUID()
         let slug = Self.slug(trimmed.isEmpty ? "app" : trimmed)
@@ -31,25 +35,49 @@ public final class PrefixManager: @unchecked Sendable {
         } catch {
             throw BlackwineError.persistenceFailed(error.localizedDescription)
         }
-        let prefix = WinePrefix(id: id, name: trimmed.isEmpty ? "App" : trimmed, path: path, runtimeID: runtimeID)
-        try lock.withLock {
-            _prefixes.append(prefix)
-            try store.save(_prefixes)
-        }
+        var prefix = WinePrefix(id: id, name: trimmed.isEmpty ? "App" : trimmed, path: path, runtimeID: runtimeID)
+        if shared { prefix.sharedWindows = true }
+        let updated = _prefixes + [prefix]
+        try store.save(updated)
+        _prefixes = updated
         return prefix
     }
 
-    /// Returns (or creates) a shared lightweight container for one-off portable `.exe` launches.
-    public func sharedPortablePrefix(runtimeID: String?) throws -> WinePrefix {
-        if let existing = lock.withLock({ _prefixes.first { $0.name == "Portable" } }) {
-            return existing
+    public func sharedWindowsPrefix(runtimeID: String?) throws -> WinePrefix {
+        try lock.withLock {
+            if let shared = _prefixes.first(where: { $0.sharedWindows == true }) { return shared }
+
+            // Reuse a registered Steam installation so games can find the existing client.
+            let steam = _prefixes.firstIndex {
+                $0.isInitialized() && FileManager.default.fileExists(
+                    atPath: $0.driveC.appendingPathComponent("Program Files (x86)/Steam/steam.exe").path
+                )
+            }
+            guard let index = steam ?? _prefixes.firstIndex(where: { $0.name == "Portable" }) else {
+                return try createPrefixLocked(name: "Windows", runtimeID: runtimeID, shared: true)
+            }
+            var updated = _prefixes
+            updated[index].sharedWindows = true
+            try store.save(updated)
+            _prefixes = updated
+            return updated[index]
         }
-        return try createPrefix(name: "Portable", runtimeID: runtimeID)
+    }
+
+    public func launchPrefix(for app: WindowsApp, runtimeID: String?) throws -> WinePrefix {
+        if let id = app.prefixID, let previous = prefix(id: id) {
+            if previous.sharedWindows == true { return previous }
+            let executablePath = app.executableURL.resolvingSymlinksInPath().path
+            let installedPath = previous.driveC.resolvingSymlinksInPath().path
+            // An older installed program may depend on its original registry and C: paths.
+            if executablePath.hasPrefix(installedPath + "/") { return previous }
+        }
+        return try sharedWindowsPrefix(runtimeID: runtimeID)
     }
 
     public func trashPrefix(id: UUID) throws {
         let target: WinePrefix? = lock.withLock { _prefixes.first { $0.id == id } }
-        guard let prefix = target else { throw BlackwineError.prefixNotFound }
+        guard let prefix = target, prefix.sharedWindows != true else { throw BlackwineError.prefixNotFound }
         if FileManager.default.fileExists(atPath: prefix.path.path) {
             try FileManager.default.trashItem(at: prefix.path, resultingItemURL: nil)
         }

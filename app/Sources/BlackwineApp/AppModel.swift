@@ -892,8 +892,8 @@ final class AppModel: ObservableObject {
         Task.detached(priority: .userInitiated) { [weak self] in
             await aotService.cancelIfRunning()
             do {
-                let prefix = try prefixManager.createPrefix(name: effectiveName, runtimeID: runtime.id)
-                try await backend.ensurePrefixReady(prefix, runtime: runtime, stopServicesAfterInit: true) { cmd, stepName in
+                let prefix = try prefixManager.sharedWindowsPrefix(runtimeID: runtime.id)
+                try await backend.ensurePrefixReady(prefix, runtime: runtime) { cmd, stepName in
                     if stepName.hasPrefix("mono-") {
                         await MainActor.run { [weak self] in self?.installStage = .components }
                     }
@@ -962,7 +962,8 @@ final class AppModel: ObservableObject {
         name: String,
         asInstaller: Bool,
         createMacShortcut: Bool,
-        preferShortcutName: Bool = true
+        preferShortcutName: Bool = true,
+        installWithoutRegistration: Bool = false
     ) {
         guard let runtime else {
             alert = UserAlert(
@@ -974,7 +975,7 @@ final class AppModel: ObservableObject {
             )
             return
         }
-        guard !isInstalling else { return }
+        guard !isInstalling, !installWithoutRegistration || asInstaller else { return }
 
         beginInstallation(name)
 
@@ -990,8 +991,8 @@ final class AppModel: ObservableObject {
             await aotService.cancelIfRunning()
             do {
                 if asInstaller {
-                    let prefix = try prefixManager.createPrefix(name: name, runtimeID: runtime.id)
-                    try await backend.ensurePrefixReady(prefix, runtime: runtime, stopServicesAfterInit: true) { cmd, stepName in
+                    let prefix = try prefixManager.sharedWindowsPrefix(runtimeID: runtime.id)
+                    try await backend.ensurePrefixReady(prefix, runtime: runtime) { cmd, stepName in
                         if stepName.hasPrefix("mono-") {
                             await MainActor.run { [weak self] in self?.installStage = .components }
                         }
@@ -999,6 +1000,34 @@ final class AppModel: ObservableObject {
                         return await session.waitForExit()
                     }
                     PrefixManager.ensureFontSmoothingDefaults(in: prefix)
+
+                    if installWithoutRegistration {
+                        await MainActor.run { [weak self] in
+                            self?.installerPrefix = prefix
+                            self?.installStage = .installing
+                        }
+                        let command = try AppInstaller.setupCommand(
+                            installer: url, prefix: prefix, runtime: runtime, backend: backend, appName: name
+                        )
+                        let session = try tracker.launch(id: UUID(), name: "setup-\(name)", command: command)
+                        let state = await session.waitForExit()
+                        guard state == .exited(code: 0) else {
+                            throw BlackwineError.installFailed(state.summary)
+                        }
+                        await MainActor.run { [weak self] in
+                            guard let self else { return }
+                            self.isInstalling = false
+                            self.installerPrefix = nil
+                            self.installStage = nil
+                            self.pendingEntry = nil
+                            self.backgroundAppID = nil
+                            self.backgroundResult = self.t(
+                                en: "\(name) installer finished.",
+                                es: "Terminó el instalador de \(name)."
+                            )
+                        }
+                        return
+                    }
 
                     let installation = try await AppInstaller.install(
                         prefix: prefix, installer: url, name: name, preferShortcutName: preferShortcutName,
@@ -1049,7 +1078,7 @@ final class AppModel: ObservableObject {
                         )
                     }
                 } else {
-                    let prefix = try prefixManager.sharedPortablePrefix(runtimeID: runtime.id)
+                    let prefix = try prefixManager.sharedWindowsPrefix(runtimeID: runtime.id)
                     try await backend.ensurePrefixReady(prefix, runtime: runtime) { cmd, stepName in
                         if stepName.hasPrefix("mono-") {
                             await MainActor.run { [weak self] in self?.installStage = .components }
@@ -1100,6 +1129,7 @@ final class AppModel: ObservableObject {
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     self.isInstalling = false
+                    self.installerPrefix = nil
                     self.installStage = nil
                     self.alert = UserAlert(
                         title: self.t(en: "Could not complete", es: "No se pudo completar"),
@@ -1129,7 +1159,7 @@ final class AppModel: ObservableObject {
         Task.detached(priority: .userInitiated) { [weak self] in
             await aotService.cancelIfRunning()
             do {
-                let prefix = try prefixManager.sharedPortablePrefix(runtimeID: runtime.id)
+                let prefix = try prefixManager.sharedWindowsPrefix(runtimeID: runtime.id)
                 try await backend.ensurePrefixReady(prefix, runtime: runtime) { cmd, stepName in
                     let session = try tracker.launch(id: prefix.id, name: stepName, command: cmd)
                     return await session.waitForExit()
@@ -1363,12 +1393,7 @@ final class AppModel: ObservableObject {
             )
             return
         }
-        let prefix: WinePrefix
-        if let pid = app.prefixID, let found = prefixManager.prefix(id: pid) {
-            prefix = found
-        } else if let shared = try? prefixManager.sharedPortablePrefix(runtimeID: runtime.id) {
-            prefix = shared
-        } else {
+        guard let prefix = try? prefixManager.launchPrefix(for: app, runtimeID: runtime.id) else {
             alert = UserAlert(
                 title: t(en: "Could not open \(app.name)", es: "No se pudo abrir \(app.name)"),
                 message: t(en: "Installation files are missing.", es: "Faltan archivos de la instalación.")
@@ -1613,13 +1638,12 @@ final class AppModel: ObservableObject {
     func stop(_ app: WindowsApp) {
         guard !sendingSteamShortcut(for: app), !hasDelegatedGame(app.id) else { return }
         guard let runtime,
-              let pid = app.prefixID,
-              let prefix = prefixManager.prefix(id: pid) else {
+              let prefix = try? prefixManager.launchPrefix(for: app, runtimeID: runtime.id) else {
             _ = tracker.stop(id: app.id)
             return
         }
         let siblings = Self.activeAppIDs(in: prefix.id, excluding: app.id, apps: apps, tracker: tracker)
-        if !siblings.isEmpty {
+        if prefix.sharedWindows == true || !siblings.isEmpty {
             _ = tracker.stop(id: app.id)
             return
         }
@@ -1640,10 +1664,12 @@ final class AppModel: ObservableObject {
 
         for id in activeIDs {
             if hasDelegatedGame(id) { continue }
-            if let app = appsByID[id], let pid = app.prefixID, let prefix = prefixManager.prefix(id: pid) {
-                var entry = prefixesToStop[pid] ?? (prefix: prefix, appIDs: [])
+            if let app = appsByID[id],
+               let prefix = try? prefixManager.launchPrefix(for: app, runtimeID: runtime.id),
+               prefix.sharedWindows != true {
+                var entry = prefixesToStop[prefix.id] ?? (prefix: prefix, appIDs: [])
                 entry.appIDs.append(id)
-                prefixesToStop[pid] = entry
+                prefixesToStop[prefix.id] = entry
             } else {
                 _ = tracker.stop(id: id)
             }
