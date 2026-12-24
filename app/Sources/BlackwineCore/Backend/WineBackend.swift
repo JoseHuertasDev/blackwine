@@ -584,7 +584,10 @@ public struct WineBackend: Sendable {
                 env["MULLION_D3D12_CONVERT_GUARDS"] = hostEnv["MULLION_D3D12_CONVERT_GUARDS"] ?? "1"
             }
             if runtime.hasFidelityFXStandIn {
-                env["WINEDLLOVERRIDES"] = Self.mergeDLLOverrides(env["WINEDLLOVERRIDES"], adding: "amd_fidelityfx_dx12=b")
+                env["WINEDLLOVERRIDES"] = Self.mergeDLLOverrides(
+                    env["WINEDLLOVERRIDES"],
+                    adding: "amd_fidelityfx_dx12=b;amd_fidelityfx_upscaler_dx12=b"
+                )
                 notes.append("FSR 3.1 → MetalFX Temporal activo")
             }
             if app.graphics.metalFXUpscaling {
@@ -657,6 +660,9 @@ public struct WineBackend: Sendable {
                 }
                 if runtime.hasFidelityFXStandIn, !merged.lowercased().contains("amd_fidelityfx_dx12") {
                     merged = Self.mergeDLLOverrides(merged, adding: "amd_fidelityfx_dx12=b")
+                }
+                if runtime.hasFidelityFXStandIn, !merged.lowercased().contains("amd_fidelityfx_upscaler_dx12") {
+                    merged = Self.mergeDLLOverrides(merged, adding: "amd_fidelityfx_upscaler_dx12=b")
                 }
                 env[k] = merged
             } else {
@@ -758,6 +764,7 @@ public struct WineBackend: Sendable {
             "d3d10core.dll",
             "dxgi.dll",
             "amd_fidelityfx_dx12.dll",
+            "amd_fidelityfx_upscaler_dx12.dll",
             "nvapi64.dll",
         ]
         var updated = 0

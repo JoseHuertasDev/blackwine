@@ -115,6 +115,12 @@ install_runtime() {
 
   if [[ -d "$STAGE/aarch64-windows" ]]; then
     cp -f "$STAGE/aarch64-windows"/*.dll "$BW_RUNTIME/lib/wine/aarch64-windows/"
+    # FSR 3.1.4+/3.1.5 games using the split FidelityFX SDK 2.0 loader load
+    # amd_fidelityfx_upscaler_dx12.dll with the exact same ffx* exports.
+    if [[ -f "$BW_RUNTIME/lib/wine/aarch64-windows/amd_fidelityfx_dx12.dll" ]]; then
+      cp -f "$BW_RUNTIME/lib/wine/aarch64-windows/amd_fidelityfx_dx12.dll" \
+            "$BW_RUNTIME/lib/wine/aarch64-windows/amd_fidelityfx_upscaler_dx12.dll"
+    fi
   fi
   if [[ -d "$STAGE/i386-windows" ]]; then
     cp -f "$STAGE/i386-windows"/*.dll "$BW_RUNTIME/lib/wine/i386-windows/"

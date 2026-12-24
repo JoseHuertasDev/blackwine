@@ -342,8 +342,9 @@ if [[ "$EMBED_RUNTIME" == "1" ]]; then
       [[ -d "$pe_dir" ]] || continue
       for pe in "$pe_dir"/*.dll(N) "$pe_dir"/*.exe(N); do
         case "${pe:t}" in
-          # Preserve FEX PE metadata and offline compiler resources.
-          libarm64ecfex.dll|libwow64fex.dll|FEXOfflineCompiler*.exe) continue ;;
+          # Preserve FEX PE metadata, offline compiler resources, and ntdll.dll
+          # (llvm-strip fills trailing .text padding after KiUserExceptionDispatcher with 0xCC).
+          libarm64ecfex.dll|libwow64fex.dll|FEXOfflineCompiler*.exe|ntdll.dll) continue ;;
         esac
         "$MINGW_DIR/bin/llvm-strip" --strip-debug "$pe" >/dev/null 2>&1 || true
       done
