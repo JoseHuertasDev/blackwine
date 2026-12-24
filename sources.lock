@@ -6,22 +6,22 @@
 WINE_FORK_HTTPS="https://github.com/JoseHuertasDev/MetalSharp-Wine.git"
 WINE_FORK_SSH="git@github.com:JoseHuertasDev/MetalSharp-Wine.git"
 WINE_UPSTREAM="https://github.com/metalsharp/MetalSharp-Wine.git"
-WINE_BRANCH="blackwine/wine"
+WINE_BRANCH="blackwine/wine-beta10"
 WINE_COMMIT="840df6d5220ac19e251eaf4290a83d5c526403c4"
 
 # FEX ARM64EC / WoW64 x86/x64 translator (MIT)
 FEX_FORK_HTTPS="https://github.com/JoseHuertasDev/MetalSharp-Wine.git"
 FEX_FORK_SSH="git@github.com:JoseHuertasDev/MetalSharp-Wine.git"
 FEX_UPSTREAM="https://github.com/metalsharp/MetalSharp-Wine.git"
-FEX_BRANCH="blackwine/fex"
+FEX_BRANCH="blackwine/fex-beta10"
 FEX_COMMIT="db6ec1f4295a6b093c4201bfa717af2d98986b3d"
 
 # Mullion / DXMT DirectX 10/11/12 -> Metal 4/3.2 engine (LGPL-2.1-or-later)
 MULLION_FORK_HTTPS="https://github.com/JoseHuertasDev/mullion.git"
 MULLION_FORK_SSH="git@github.com:JoseHuertasDev/mullion.git"
 MULLION_UPSTREAM="https://github.com/dttdrv/mullion.git"
-MULLION_BRANCH="fix/mw4-stability"
-MULLION_COMMIT="3724f6e7bf62d6e94da0a39189c77775ff1e0008"
+MULLION_BRANCH="release/beta-10"
+MULLION_COMMIT="cd9b3ae3a1aa168f791706f7905aeb62fccf81dd"
 
 # Alloy Frame Generation helper sources (GPL-3.0; atomic upstream-PR commits on top of v3.0.2)
 ALLOY_FORK_HTTPS="https://github.com/JoseHuertasDev/alloy.git"

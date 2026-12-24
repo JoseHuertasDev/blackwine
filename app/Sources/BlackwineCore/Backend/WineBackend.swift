@@ -559,10 +559,8 @@ public struct WineBackend: Sendable {
             }
             if preM4 {
                 env["MULLION_D3D12_RAYTRACING"] = "0"
-                env["MULLION_AIRCONV_SKIP"] = "anisotropic-gradients,cbuffer-bounds,hoist-loads"
                 if app.kind == .game, runtime.hasDXMTD3D12 {
                     env["MULLION_D3D12_SINGLE_INSTANCE"] = "prepass"
-                    env["MULLION_M3_TRIM_MRT"] = "1"
                     env["MULLION_M3_MARKER_JOIN"] = "1"
                     env["MULLION_D3D12_PREDECODE_BUFFER_SRVS"] = "1"
                     env["MULLION_D3D12_PARALLEL_COMMANDS"] = "512"
@@ -570,7 +568,6 @@ public struct WineBackend: Sendable {
                     env["MULLION_D3D12_SPARSE_MASK"] = "1"
                     env["MULLION_D3D12_MASK_WEIGHTS"] = "1"
                     env["MULLION_D3D12_SIMD_SPHERE_BOUNDS"] = "1"
-                    env["MULLION_M3_STAGE_FENCES"] = "1"
                     env["MULLION_M3_TAIL_STAMPS"] = "1"
                     env["MULLION_PIPELINE_REPLAY_THREADS"] = "1"
                     env["MULLION_M3_DEPTH_BATCH"] = "1"
