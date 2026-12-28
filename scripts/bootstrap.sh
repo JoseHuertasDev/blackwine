@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Clean-room bootstrapper for blackwine:
 #   1. Verifies / installs Homebrew build dependencies from Brewfile
-#   2. Fetches llvm-mingw (ARM64EC/aarch64/i686 PE cross-compiler) and builds static ARM64 LLVM 15.0.7
+#   2. Fetches llvm-mingw (ARM64EC/aarch64/i686 PE cross-compiler) and verifies native ARM64 LLVM 23 (Homebrew llvm)
 #   3. Clones / syncs pinned forks (Wine, FEX, Mullion) + Alloy frame-gen tag from sources.lock
 #
 # Usage:
@@ -90,42 +90,30 @@ ensure_llvm_mingw() {
   fi
 }
 
-ensure_llvm15() {
-  local prefix="$BW_HOME/toolchain/llvm-15.0.7"
-  if [[ -f "$prefix/lib/libLLVMCore.a" && -f "$prefix/lib/libLLVMBitWriter.a" && -f "$prefix/include/llvm/IR/Module.h" ]]; then
-    ok "static ARM64 LLVM 15.0.7 present ($prefix)"
+ensure_native_llvm() {
+  local prefix="${NATIVE_LLVM_PATH:-/opt/homebrew/opt/llvm}"
+  local ver=""
+  if [[ -x "$prefix/bin/llvm-config" ]]; then
+    ver="$("$prefix/bin/llvm-config" --version 2>/dev/null || true)"
+  fi
+  if [[ "$ver" == 23.* && -x "$prefix/bin/clang" && -f "$prefix/lib/libLLVMCore.a" ]]; then
+    ok "native ARM64 LLVM $ver present ($prefix)"
     return
   fi
   if [[ "$CHECK_ONLY" == "1" ]]; then
-    fail "static ARM64 LLVM 15.0.7 missing at $prefix"
+    fail "native ARM64 LLVM 23 missing at $prefix (install with: brew install llvm, or set NATIVE_LLVM_PATH)"
     return
   fi
-  echo "==> Building static ARM64 LLVM 15.0.7 ($LLVM15_TAG)..."
-  local tmpdir
-  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/bw-llvm15.XXXXXX")"
-  (
-    trap 'rm -rf "$tmpdir"' EXIT
-    git clone --depth 1 --branch "$LLVM15_TAG" "$LLVM15_REPO" "$tmpdir/llvm-project"
-    cmake -B "$tmpdir/build" -S "$tmpdir/llvm-project/llvm" -G Ninja \
-      -DCMAKE_INSTALL_PREFIX="$prefix" \
-      -DCMAKE_OSX_ARCHITECTURES=arm64 \
-      -DLLVM_HOST_TRIPLE=arm64-apple-darwin \
-      -DCMAKE_BUILD_TYPE=Release \
-      -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-      -DCMAKE_C_FLAGS="-fvisibility=hidden" \
-      -DCMAKE_CXX_FLAGS="-D_LIBCPP_KEEP_TRANSITIVE_INCLUDES_LLVM23 -fvisibility=hidden -fvisibility-inlines-hidden" \
-      -DLLVM_TARGETS_TO_BUILD="" \
-      -DLLVM_ENABLE_ASSERTIONS=Off \
-      -DLLVM_ENABLE_ZSTD=Off \
-      -DLLVM_BUILD_TOOLS=Off \
-      -DLLVM_INCLUDE_TESTS=Off \
-      -DLLVM_INCLUDE_EXAMPLES=Off \
-      -DLLVM_INCLUDE_BENCHMARKS=Off \
-      -DLLVM_VERSION_PRINTER_SHOW_HOST_TARGET_INFO=Off
-    cmake --build "$tmpdir/build" -j "$JOBS"
-    cmake --install "$tmpdir/build"
-  )
-  ok "static ARM64 LLVM 15.0.7 installed at $prefix"
+  if command -v brew >/dev/null 2>&1 && [[ "$prefix" == "/opt/homebrew/opt/llvm" ]]; then
+    echo "==> Installing Homebrew LLVM 23..."
+    HOMEBREW_NO_AUTO_UPDATE=1 brew install llvm
+    ver="$("$prefix/bin/llvm-config" --version 2>/dev/null || true)"
+    if [[ "$ver" == 23.* && -x "$prefix/bin/clang" && -f "$prefix/lib/libLLVMCore.a" ]]; then
+      ok "native ARM64 LLVM $ver installed at $prefix"
+      return
+    fi
+  fi
+  fail "native ARM64 LLVM 23 required for Mullion (found '${ver:-none}' at $prefix; install Homebrew llvm 23 or set NATIVE_LLVM_PATH)"
 }
 
 sync_repo() {
@@ -236,7 +224,7 @@ ensure_wine_mono() {
 [[ "$SKIP_BREW" == "0" ]] && ensure_brew
 if [[ "$SKIP_TOOLCHAINS" == "0" ]]; then
   ensure_llvm_mingw
-  ensure_llvm15
+  ensure_native_llvm
 fi
 if [[ "$SKIP_SOURCES" == "0" ]]; then
   echo "==> Checking / syncing pinned repositories in $BW_SRC..."
