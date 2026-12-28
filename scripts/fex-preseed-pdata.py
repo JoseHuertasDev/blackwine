@@ -77,13 +77,20 @@ def parse_pe64_entries(path: Path) -> tuple[int, list[int]]:
     sec_off = opt + opt_size
     sections: list[tuple[int, int, int, int, bool]] = []
     exec_ranges: list[tuple[int, int]] = []
+    is_packed = False
     for i in range(num_sections):
         vsize, va, raw_size, raw_ptr, chars = struct.unpack_from("<IIII12xI", data, sec_off + i * 40 + 8)
         span = max(vsize, raw_size)
         is_exec = bool(chars & IMAGE_SCN_MEM_EXECUTE)
+        if is_exec and vsize > 0 and raw_size == 0:
+            is_packed = True
         sections.append((va, span, raw_ptr, raw_size, is_exec))
         if is_exec and span:
             exec_ranges.append((va, va + span))
+
+    if is_packed:
+        file_id = compute_codemap_id(path.name, time_date_stamp, size_of_image)
+        return file_id, []
 
     def rva_to_off(rva: int) -> int | None:
         for va, span, raw_ptr, raw_size, _ in sections:

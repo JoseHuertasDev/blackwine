@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import Foundation
+import os
 
 public struct FEXCacheStats: Equatable, Sendable {
     public var pendingCodeMaps: Int
@@ -48,16 +49,19 @@ public actor FEXAOTService {
     }
 
     public let cacheDirectory: URL
+    public let compilerTimeoutSeconds: Double
     public private(set) var state: FEXAOTState = .idle
     private var scheduledTask: Task<Void, Never>?
-    private var activeProcess: Process?
+    private var activeProcess: ProcessBox?
     private let onStateChange: (@Sendable (FEXAOTState) -> Void)?
 
     public init(
         cacheDirectory: URL = FEXAOTService.defaultCacheDirectory,
+        compilerTimeoutSeconds: Double = 120.0,
         onStateChange: (@Sendable (FEXAOTState) -> Void)? = nil
     ) {
         self.cacheDirectory = cacheDirectory
+        self.compilerTimeoutSeconds = compilerTimeoutSeconds
         self.onStateChange = onStateChange
     }
 
@@ -81,10 +85,10 @@ public actor FEXAOTService {
     public func cancelIfRunning() {
         scheduledTask?.cancel()
         scheduledTask = nil
-        if let proc = activeProcess, proc.isRunning {
+        if let proc = activeProcess {
+            activeProcess = nil
             proc.terminate()
         }
-        activeProcess = nil
     }
 
     /// Schedules a debounced, low-priority AOT compilation pass after installation or app exit.
@@ -119,10 +123,11 @@ public actor FEXAOTService {
         // Step 1: Optional PE `.pdata` pre-seeding script if present in the repo/bundle.
         if let exe = targetExecutable, let preseedScript = Self.locatePreseedScript() {
             updateState(.optimizing("Pre-sembrando mapa de código (.pdata) para \(exe.lastPathComponent)…"))
-            _ = runLowPriority(
+            _ = await runLowPriority(
                 executable: URL(fileURLWithPath: "/usr/bin/python3"),
                 arguments: [preseedScript.path, exe.path],
-                environment: Self.environment(cacheDirectory: cacheDirectory)
+                environment: Self.environment(cacheDirectory: cacheDirectory),
+                timeoutSeconds: compilerTimeoutSeconds
             )
             if Task.isCancelled { return }
         }
@@ -142,12 +147,15 @@ public actor FEXAOTService {
         var env = Self.environment(cacheDirectory: cacheDirectory)
         env["WINEPREFIX"] = prefix.path.path
         env["WINEDEBUG"] = "-all"
+        env["WINE_NO_WAIT_WINDOW"] = "1"
+        env["BLACKWINE_NO_DOCK"] = "1"
         if runtime.hasMSync { env["WINEMSYNC"] = "1" }
 
-        let status = runLowPriority(
+        let status = await runLowPriority(
             executable: runtime.wineBinary,
             arguments: [compiler.path, "process-all"],
-            environment: env
+            environment: env,
+            timeoutSeconds: compilerTimeoutSeconds
         )
 
         if Task.isCancelled {
@@ -201,24 +209,89 @@ public actor FEXAOTService {
         return candidates.first { fm.fileExists(atPath: $0.path) }
     }
 
-    private func runLowPriority(executable: URL, arguments: [String], environment: [String: String]) -> Int32 {
+    private final class ProcessBox: @unchecked Sendable {
+        let process: Process
+
+        init(_ process: Process) {
+            self.process = process
+        }
+
+        func terminate() {
+            guard process.isRunning else { return }
+            let pid = process.processIdentifier
+            process.terminate()
+            Task.detached(priority: .utility) { [weak self] in
+                try? await Task.sleep(for: .milliseconds(500))
+                if let proc = self?.process, proc.isRunning, pid > 0 {
+                    kill(pid, SIGKILL)
+                }
+            }
+        }
+    }
+
+    private func runLowPriority(
+        executable: URL,
+        arguments: [String],
+        environment: [String: String],
+        timeoutSeconds: Double
+    ) async -> Int32 {
+        if Task.isCancelled { return -1 }
+
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/nice")
-        process.arguments = ["-n", "15", executable.path] + arguments
+        process.executableURL = executable
+        process.arguments = arguments
         var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DYLD_") && !$0.key.hasPrefix("LD_") }
         env.merge(environment) { _, new in new }
         process.environment = env
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         process.qualityOfService = .utility
-        activeProcess = process
-        defer { activeProcess = nil }
-        do {
-            try process.run()
-            process.waitUntilExit()
-            return process.terminationStatus
-        } catch {
-            return -1
+
+        let box = ProcessBox(process)
+        activeProcess = box
+        defer {
+            if activeProcess === box {
+                activeProcess = nil
+            }
+        }
+
+        let watchdog: Task<Void, Never>? = timeoutSeconds > 0 ? Task.detached(priority: .utility) {
+            try? await Task.sleep(for: .seconds(timeoutSeconds))
+            guard !Task.isCancelled else { return }
+            box.terminate()
+        } : nil
+        defer { watchdog?.cancel() }
+
+        let resumed = OSAllocatedUnfairLock(initialState: false)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let finish: @Sendable (Int32) -> Void = { code in
+                    let shouldResume = resumed.withLock { already in
+                        if already { return false }
+                        already = true
+                        return true
+                    }
+                    if shouldResume {
+                        continuation.resume(returning: code)
+                    }
+                }
+
+                process.terminationHandler = { proc in
+                    finish(proc.terminationStatus)
+                }
+
+                do {
+                    try process.run()
+                    if Task.isCancelled {
+                        box.terminate()
+                    }
+                } catch {
+                    process.terminationHandler = nil
+                    finish(-1)
+                }
+            }
+        } onCancel: {
+            box.terminate()
         }
     }
 

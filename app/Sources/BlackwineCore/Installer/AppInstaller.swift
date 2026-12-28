@@ -14,6 +14,19 @@ public struct ExecutableCandidate: Hashable, Sendable {
     public var shortcutArguments: [String] = []
     /// Working directory from the Start Menu `.lnk`, relative to `drive_c` (e.g. `Program Files/GravityMark/bin`).
     public var shortcutWorkingDirectory: String? = nil
+    /// Resolved macOS URL when the executable lives outside `drive_c` (e.g. on an external drive mapped via `dosdevices/`).
+    public var executableURL: URL? = nil
+    /// Resolved macOS working directory URL when the shortcut's working directory lives outside `drive_c`.
+    public var shortcutWorkingDirectoryURL: URL? = nil
+
+    public func resolvedExecutableURL(in prefix: WinePrefix) -> URL {
+        executableURL ?? prefix.driveC.appendingPathComponent(relativePath)
+    }
+
+    public func resolvedWorkingDirectoryURL(in prefix: WinePrefix) -> URL? {
+        if let shortcutWorkingDirectoryURL { return shortcutWorkingDirectoryURL }
+        return shortcutWorkingDirectory.map { prefix.driveC.appendingPathComponent($0, isDirectory: true) }
+    }
 }
 
 /// Discovers installed Windows executables by combining `drive_c` diffing with newly created
@@ -103,12 +116,14 @@ public enum AppInstaller {
         let addedExes = after.executables.subtracting(before.executables)
         let addedLinks = after.startMenuLinks.subtracting(before.startMenuLinks)
 
-        // lowercased relative drive_c path → shortcut metadata
+        // lowercased relative drive_c path (or `<drive>:/...` for external drives) → shortcut metadata
         struct ShortcutMeta {
             var name: String
             var desktopName: String?
             var args: [String]
             var workingDirectory: String?
+            var workingDirectoryURL: URL?
+            var executableURL: URL?
             var isDesktop: Bool
             var isAuxiliary: Bool
         }
@@ -120,8 +135,21 @@ public enum AppInstaller {
         var resolvedLinks: [(url: URL, rel: String, meta: ShortcutMeta)] = []
 
         for linkURL in sortedLinks {
-            guard let parsed = WindowsShortcutParser.parse(linkURL),
-                  let rel = WindowsShortcutParser.resolveInPrefix(parsed.targetWindowsPath, prefix: prefix) else { continue }
+            guard let parsed = WindowsShortcutParser.parse(linkURL) else { continue }
+            let rel: String
+            let externalURL: URL?
+            if let inDriveC = WindowsShortcutParser.resolveInPrefix(parsed.targetWindowsPath, prefix: prefix) {
+                rel = inDriveC
+                externalURL = nil
+            } else if let resolvedURL = WindowsShortcutParser.resolveURL(
+                parsed.targetWindowsPath, prefix: prefix, fileManager: fileManager
+            ) {
+                rel = parsed.targetWindowsPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .replacingOccurrences(of: "\\", with: "/")
+                externalURL = resolvedURL
+            } else {
+                continue
+            }
             let lower = rel.lowercased()
             guard lower.hasSuffix(".exe") else { continue }
             let isDesktop = isDesktopShortcut(linkURL)
@@ -130,11 +158,19 @@ public enum AppInstaller {
             let lowerStem = stem.lowercased()
             let lowerDisplay = displayName.lowercased()
             let isAuxiliary = auxiliaryKeywords.contains { lowerStem.contains($0) || lowerDisplay.contains($0) }
+            let wdRel = shortcutWorkingDirectory(parsed, prefix: prefix)
+            let wdURL: URL? = (wdRel == nil)
+                ? parsed.workingDirectory.flatMap {
+                    WindowsShortcutParser.resolveURL($0, prefix: prefix, fileManager: fileManager)
+                }
+                : nil
             let meta = ShortcutMeta(
                 name: displayName,
                 desktopName: isDesktop ? displayName : nil,
                 args: parseShortcutArguments(parsed.arguments),
-                workingDirectory: shortcutWorkingDirectory(parsed, prefix: prefix),
+                workingDirectory: wdRel,
+                workingDirectoryURL: wdURL,
+                executableURL: externalURL,
                 isDesktop: isDesktop,
                 isAuxiliary: isAuxiliary
             )
@@ -156,6 +192,9 @@ public enum AppInstaller {
                     if updated.workingDirectory == nil, !updated.isAuxiliary {
                         updated.workingDirectory = existing.workingDirectory
                     }
+                    if updated.workingDirectoryURL == nil, !updated.isAuxiliary {
+                        updated.workingDirectoryURL = existing.workingDirectoryURL
+                    }
                     shortcutTargets[lower] = updated
                 } else if meta.isDesktop == existing.isDesktop,
                           !meta.isAuxiliary,
@@ -165,6 +204,9 @@ public enum AppInstaller {
                     }
                     if existing.workingDirectory == nil, let wd = meta.workingDirectory {
                         existing.workingDirectory = wd
+                    }
+                    if existing.workingDirectoryURL == nil, let wdURL = meta.workingDirectoryURL {
+                        existing.workingDirectoryURL = wdURL
                     }
                     shortcutTargets[lower] = existing
                 }
@@ -181,11 +223,13 @@ public enum AppInstaller {
             shortcutName: String?,
             desktopShortcutName: String?,
             shortcutArguments: [String],
-            shortcutWorkingDirectory: String? = nil
+            shortcutWorkingDirectory: String? = nil,
+            shortcutWorkingDirectoryURL: URL? = nil,
+            executableURL: URL? = nil
         ) {
             let key = relativePath.lowercased()
             guard visitedLower.insert(key).inserted else { return }
-            let url = prefix.driveC.appendingPathComponent(relativePath)
+            let url = executableURL ?? prefix.driveC.appendingPathComponent(relativePath)
             guard fileManager.fileExists(atPath: url.path) else { return }
             let info = try? PEInspector.inspect(url)
             guard let info, !info.isDLL, info.machine.isSupportedByBlackwine else { return }
@@ -204,7 +248,9 @@ public enum AppInstaller {
                 shortcutName: shortcutName,
                 desktopShortcutName: desktopShortcutName,
                 shortcutArguments: shortcutArguments,
-                shortcutWorkingDirectory: shortcutWorkingDirectory
+                shortcutWorkingDirectory: shortcutWorkingDirectory,
+                executableURL: executableURL,
+                shortcutWorkingDirectoryURL: shortcutWorkingDirectoryURL
             ))
         }
 
@@ -217,7 +263,9 @@ public enum AppInstaller {
                     shortcutName: meta.name,
                     desktopShortcutName: meta.desktopName,
                     shortcutArguments: meta.args,
-                    shortcutWorkingDirectory: meta.workingDirectory
+                    shortcutWorkingDirectory: meta.workingDirectory,
+                    shortcutWorkingDirectoryURL: meta.workingDirectoryURL,
+                    executableURL: meta.executableURL
                 )
             }
         }

@@ -371,6 +371,7 @@ public struct WineBackend: Sendable {
         }
 
         Self.syncCoreRuntimeDLLs(into: prefix, from: runtime)
+        PrefixManager.syncExternalVolumes(in: prefix)
 
         if stopServicesAfterInit && didMutate {
             let stopInit = LaunchSession(command: stopPrefixCommand(prefix: prefix, runtime: runtime))
@@ -421,6 +422,7 @@ public struct WineBackend: Sendable {
     ) throws -> LaunchCommand {
         guard runtime.isNativeArm64 else { throw BlackwineError.runtimeNotArm64(path: runtime.wineBinary.path) }
         guard prefix.isInitialized() else { throw BlackwineError.prefixNotInitialized(name: prefix.name) }
+        PrefixManager.syncExternalVolumes(in: prefix)
         var env = baseEnvironment(prefix: prefix, runtime: runtime, logLevel: logLevel)
         env["WINE_NO_WAIT_WINDOW"] = "1"
         return LaunchCommand(
@@ -443,6 +445,7 @@ public struct WineBackend: Sendable {
     ) throws -> LaunchCommand {
         guard runtime.isNativeArm64 else { throw BlackwineError.runtimeNotArm64(path: runtime.wineBinary.path) }
         guard prefix.isInitialized() else { throw BlackwineError.prefixNotInitialized(name: prefix.name) }
+        PrefixManager.syncExternalVolumes(in: prefix)
         var env = baseEnvironment(prefix: prefix, runtime: runtime, logLevel: .standard)
         env["WINE_NO_WAIT_WINDOW"] = "1"
         if let appName, !appName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -519,6 +522,7 @@ public struct WineBackend: Sendable {
         }
         guard prefix.isInitialized() else { throw BlackwineError.prefixNotInitialized(name: prefix.name) }
         Self.syncCoreRuntimeDLLs(into: prefix, from: runtime)
+        PrefixManager.syncExternalVolumes(in: prefix)
 
         let exe = app.executableURL
         guard FileManager.default.fileExists(atPath: exe.path) else {

@@ -83,7 +83,7 @@ extension AppInstaller {
         )
         let best = installation.candidate
         await progress(.adding)
-        let exeURL = prefix.driveC.appendingPathComponent(best.relativePath)
+        let exeURL = best.resolvedExecutableURL(in: prefix)
         let appFolder = exeURL.deletingLastPathComponent()
         let trimmedInput = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayName: String
@@ -104,9 +104,7 @@ extension AppInstaller {
             executableRelativePath: exeURL.lastPathComponent,
             prefixID: prefix.id,
             arguments: best.shortcutArguments,
-            workingDirectory: best.shortcutWorkingDirectory.map {
-                prefix.driveC.appendingPathComponent($0, isDirectory: true)
-            },
+            workingDirectory: best.resolvedWorkingDirectoryURL(in: prefix),
             graphics: graphics,
             notes: L10n.t(
                 en: "Installed from \(installer.lastPathComponent)",

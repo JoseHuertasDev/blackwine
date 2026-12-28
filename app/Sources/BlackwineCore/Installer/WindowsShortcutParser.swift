@@ -140,6 +140,48 @@ public enum WindowsShortcutParser {
         return resolveReparseComponents(rel, in: prefix.driveC, remainingHops: 16) ?? rel
     }
 
+    /// Maps any Windows drive path (e.g. `C:\...`, `D:\Games\App.exe`, `Z:\Volumes\Games\...`)
+    /// to its macOS filesystem URL using `prefix/dosdevices/<drive>:`.
+    public static func resolveURL(
+        _ windowsPath: String,
+        prefix: WinePrefix,
+        fileManager: FileManager = .default
+    ) -> URL? {
+        let normalized = windowsPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\", with: "/")
+        guard normalized.count >= 3 else { return nil }
+        let chars = Array(normalized)
+        guard chars[1] == ":", chars[2] == "/" else { return nil }
+        let driveChar = Character(String(chars[0]).lowercased())
+        guard driveChar >= "a", driveChar <= "z" else { return nil }
+
+        let rel = String(normalized.dropFirst(3))
+        if rel.split(separator: "/").contains("..") { return nil }
+
+        if driveChar == "c" {
+            let resolvedRel = resolveReparseComponents(rel, in: prefix.driveC, remainingHops: 16) ?? rel
+            return prefix.driveC.appendingPathComponent(resolvedRel).standardizedFileURL
+        }
+
+        let dosdevices = prefix.path.appendingPathComponent("dosdevices", isDirectory: true)
+        let linkURL = dosdevices.appendingPathComponent("\(driveChar):")
+        let driveRoot: URL
+        if let rawDest = try? fileManager.destinationOfSymbolicLink(atPath: linkURL.path) {
+            driveRoot = rawDest.hasPrefix("/")
+                ? URL(fileURLWithPath: rawDest, isDirectory: true).standardizedFileURL
+                : dosdevices.appendingPathComponent(rawDest, isDirectory: true).standardizedFileURL
+        } else if driveChar == "z" {
+            driveRoot = URL(fileURLWithPath: "/", isDirectory: true)
+        } else {
+            return nil
+        }
+
+        let resolvedRel = resolveReparseComponents(rel, in: driveRoot, remainingHops: 16) ?? rel
+        return resolvedRel.isEmpty
+            ? driveRoot.standardizedFileURL
+            : driveRoot.appendingPathComponent(resolvedRel).standardizedFileURL
+    }
+
     private static func resolveReparseComponents(_ relativePath: String, in driveC: URL, remainingHops: Int) -> String? {
         let parts = relativePath.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         guard !parts.isEmpty else { return "" }

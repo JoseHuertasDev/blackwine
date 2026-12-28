@@ -112,8 +112,12 @@ struct InstallationMonitor {
             if PrefixProcessInspector.backgroundServiceNames.contains(name),
                name != "rundll32.exe", name != "rundll32" { continue }
             let path = process.programPath.lowercased().replacingOccurrences(of: "\\", with: "/")
-            guard path.hasPrefix("c:/"), !path.split(separator: "/").contains("..") else { return nil }
-            let relative = String(path.dropFirst(3))
+            let chars = Array(path)
+            guard chars.count >= 4,
+                  chars[0] >= "a", chars[0] <= "z",
+                  chars[1] == ":", chars[2] == "/",
+                  !path.split(separator: "/").contains("..") else { return nil }
+            let relative = chars[0] == "c" ? String(path.dropFirst(3)) : path
             if name == "steamwebhelper.exe" {
                 helpers.append(relative)
             } else {

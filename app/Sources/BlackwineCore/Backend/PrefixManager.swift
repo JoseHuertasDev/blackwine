@@ -95,6 +95,142 @@ public final class PrefixManager: @unchecked Sendable {
         return result.isEmpty ? "app" : result
     }
 
+    /// Mounted, local, browsable, writable macOS volumes under `/Volumes/` (external SSDs/HDDs,
+    /// SD cards, and secondary data partitions) that Wine's DiskArbitration `mountmgr` skips
+    /// because macOS marks fixed-media external drives with `DAMediaRemovable = false`.
+    public static func writableExternalVolumes(fileManager: FileManager = .default) -> [URL] {
+        let keys: [URLResourceKey] = [
+            .volumeIsLocalKey,
+            .volumeIsBrowsableKey,
+            .volumeIsReadOnlyKey,
+        ]
+        guard let mounted = fileManager.mountedVolumeURLs(
+            includingResourceValuesForKeys: keys,
+            options: [.skipHiddenVolumes]
+        ) else {
+            return []
+        }
+        var seen = Set<String>()
+        var result: [URL] = []
+        for url in mounted {
+            let standardized = url.standardizedFileURL
+            let path = standardized.path
+            guard path.hasPrefix("/Volumes/"), path != "/Volumes", path != "/Volumes/" else { continue }
+            guard let rv = try? standardized.resourceValues(forKeys: Set(keys)),
+                  rv.volumeIsLocal == true,
+                  rv.volumeIsBrowsable == true,
+                  rv.volumeIsReadOnly != true else {
+                continue
+            }
+            if seen.insert(path).inserted {
+                result.append(standardized)
+            }
+        }
+        return result.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    /// Ensures every writable mounted external volume under `/Volumes/` has a stable fixed-drive
+    /// letter (`D:`–`Y:`) inside `prefix/dosdevices/` so Windows installers and game launchers see
+    /// the drive's real free space and treat it as `DRIVE_FIXED`.
+    ///
+    /// Preserves existing drive letters (including letters reserved for temporarily unplugged
+    /// external volumes and `mountmgr`-owned `x::` device links) so installed paths never shift.
+    @discardableResult
+    public static func syncExternalVolumes(
+        in prefix: WinePrefix,
+        volumes: [URL]? = nil,
+        fileManager: FileManager = .default
+    ) -> [Character: URL] {
+        let dosdevices = prefix.path.appendingPathComponent("dosdevices", isDirectory: true)
+        var isDir: ObjCBool = false
+        if !fileManager.fileExists(atPath: dosdevices.path, isDirectory: &isDir) {
+            guard prefix.isInitialized() else { return [:] }
+            do {
+                try fileManager.createDirectory(at: dosdevices, withIntermediateDirectories: true)
+            } catch {
+                return [:]
+            }
+        } else if !isDir.boolValue {
+            return [:]
+        }
+
+        let entries = (try? fileManager.contentsOfDirectory(atPath: dosdevices.path)) ?? []
+        var deviceOwnedLetters = Set<Character>()
+        for entry in entries where entry.count == 3 && entry.hasSuffix("::") {
+            if let ch = entry.lowercased().first, ch >= "a", ch <= "z" {
+                deviceOwnedLetters.insert(ch)
+            }
+        }
+
+        var usedLetters: Set<Character> = ["c", "z"]
+        usedLetters.formUnion(deviceOwnedLetters)
+
+        var existingByTarget: [String: Character] = [:]
+        var staleExternalLetters: [Character] = []
+
+        for entry in entries.sorted() where entry.count == 2 && entry.hasSuffix(":") {
+            guard let letter = entry.lowercased().first, letter >= "a", letter <= "z",
+                  letter != "c", letter != "z" else { continue }
+            usedLetters.insert(letter)
+
+            let linkURL = dosdevices.appendingPathComponent(entry)
+            guard let rawDest = try? fileManager.destinationOfSymbolicLink(atPath: linkURL.path) else { continue }
+            let resolvedURL: URL = rawDest.hasPrefix("/")
+                ? URL(fileURLWithPath: rawDest).standardizedFileURL
+                : dosdevices.appendingPathComponent(rawDest).standardizedFileURL
+            let targetPath = resolvedURL.path
+
+            if existingByTarget[targetPath] == nil {
+                existingByTarget[targetPath] = letter
+            }
+            if !deviceOwnedLetters.contains(letter),
+               targetPath.hasPrefix("/Volumes/"),
+               !fileManager.fileExists(atPath: targetPath) {
+                staleExternalLetters.append(letter)
+            }
+        }
+
+        let targetVolumes = volumes ?? writableExternalVolumes(fileManager: fileManager)
+        let candidateLetters = Array("defghijklmnopqrstuvwxy")
+        var mapped: [Character: URL] = [:]
+
+        for volume in targetVolumes {
+            let standardized = volume.standardizedFileURL
+            let targetPath = standardized.path
+            guard !targetPath.isEmpty, targetPath != "/" else { continue }
+
+            if let existing = existingByTarget[targetPath] {
+                mapped[existing] = standardized
+                continue
+            }
+
+            let chosenLetter: Character?
+            if let free = candidateLetters.first(where: { !usedLetters.contains($0) }) {
+                chosenLetter = free
+            } else if !staleExternalLetters.isEmpty {
+                let recycled = staleExternalLetters.removeFirst()
+                let staleLink = dosdevices.appendingPathComponent("\(recycled):")
+                try? fileManager.removeItem(at: staleLink)
+                chosenLetter = recycled
+            } else {
+                chosenLetter = nil
+            }
+
+            guard let letter = chosenLetter else { break }
+            let linkURL = dosdevices.appendingPathComponent("\(letter):")
+            do {
+                try fileManager.createSymbolicLink(atPath: linkURL.path, withDestinationPath: targetPath)
+                usedLetters.insert(letter)
+                existingByTarget[targetPath] = letter
+                mapped[letter] = standardized
+            } catch {
+                continue
+            }
+        }
+
+        return mapped
+    }
+
     /// Removes stale `*.crash` markers left inside Windows `%LOCALAPPDATA%\Temp` folders after an
     /// unclean exit so engine safe-mode launchers do not misfire on the next launch.
     @discardableResult
