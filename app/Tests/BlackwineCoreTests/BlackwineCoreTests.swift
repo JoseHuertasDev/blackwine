@@ -1151,9 +1151,20 @@ struct BlackwineCoreTests {
             #expect(cmd.environment["MULLION_M3_STAGE_FENCES"] == nil)
             #expect(cmd.environment["DXMT_TEMP_O2"] == nil)
             #expect(cmd.environment["MULLION_D3D12_SINGLE_INSTANCE"] == "prepass")
+            #expect(cmd.environment["MULLION_M3_MARKER_JOIN"] == "1")
+            #expect(cmd.environment["MULLION_M3_TAIL_STAMPS"] == "1")
+            #expect(cmd.environment["MULLION_M3_DEPTH_BATCH"] == "1")
+            #expect(cmd.environment["MULLION_M3_ARCHIVE_IDLE"] == "1")
+            #expect(cmd.environment["MULLION_PIPELINE_REPLAY_THREADS"] == "1")
+            #expect(cmd.environment["MULLION_D3D12_PREDECODE_BUFFER_SRVS"] == "1")
+            #expect(cmd.environment["MULLION_D3D12_PARALLEL_COMMANDS"] == "512")
+            #expect(cmd.environment["MULLION_D3D12_ENCODE_THREADS"] == "4")
             #expect(cmd.environment["MULLION_D3D12_SPARSE_MASK"] == "1")
+            #expect(cmd.environment["MULLION_D3D12_MASK_WEIGHTS"] == "1")
             #expect(cmd.environment["MULLION_D3D12_SIMD_SPHERE_BOUNDS"] == "1")
+            #expect(cmd.environment["MULLION_D3D12_RECIPE_CACHE"] == "1")
             #expect(cmd.environment["MULLION_D3D12_UNIFORM_CASES"] == "1")
+            #expect(cmd.environment["MULLION_D3D12_REUSE_TEXEL_ROWS"] == "1")
             #expect(cmd.environment["MULLION_D3D12_INTERVAL_BOUNDS"] == "1")
             #expect(cmd.environment["MULLION_FRAME_PACING"] == "1")
             #expect(cmd.environment["WINEDLLOVERRIDES"]?.contains("amd_fidelityfx_dx12=b") == true)
@@ -1165,9 +1176,25 @@ struct BlackwineCoreTests {
         let m4Cmd = try m4Backend.launchCommand(for: app, prefix: prefix, runtime: runtime, logLevel: .standard)
         #expect(m4Cmd.environment["DXMT_ENABLE_METAL4"] == "1")
         #expect(m4Cmd.environment["MULLION_D3D12_METAL4"] == "1")
+        #expect(m4Cmd.environment["MULLION_D3D12_RAYTRACING"] == nil)
         #expect(m4Cmd.environment["MULLION_AIRCONV_SKIP"] == nil)
         #expect(m4Cmd.environment["MULLION_D3D12_SINGLE_INSTANCE"] == nil)
-        #expect(m4Cmd.environment["MULLION_FRAME_PACING"] == nil)
+        #expect(m4Cmd.environment["MULLION_M3_MARKER_JOIN"] == nil)
+        #expect(m4Cmd.environment["MULLION_M3_TAIL_STAMPS"] == nil)
+        #expect(m4Cmd.environment["MULLION_M3_DEPTH_BATCH"] == nil)
+        #expect(m4Cmd.environment["MULLION_M3_ARCHIVE_IDLE"] == nil)
+        #expect(m4Cmd.environment["MULLION_PIPELINE_REPLAY_THREADS"] == nil)
+        #expect(m4Cmd.environment["MULLION_D3D12_PREDECODE_BUFFER_SRVS"] == "1")
+        #expect(m4Cmd.environment["MULLION_D3D12_PARALLEL_COMMANDS"] == "512")
+        #expect(m4Cmd.environment["MULLION_D3D12_ENCODE_THREADS"] == "4")
+        #expect(m4Cmd.environment["MULLION_D3D12_SPARSE_MASK"] == "1")
+        #expect(m4Cmd.environment["MULLION_D3D12_MASK_WEIGHTS"] == "1")
+        #expect(m4Cmd.environment["MULLION_D3D12_SIMD_SPHERE_BOUNDS"] == "1")
+        #expect(m4Cmd.environment["MULLION_D3D12_RECIPE_CACHE"] == "1")
+        #expect(m4Cmd.environment["MULLION_D3D12_UNIFORM_CASES"] == "1")
+        #expect(m4Cmd.environment["MULLION_D3D12_REUSE_TEXEL_ROWS"] == "1")
+        #expect(m4Cmd.environment["MULLION_D3D12_INTERVAL_BOUNDS"] == "1")
+        #expect(m4Cmd.environment["MULLION_FRAME_PACING"] == "1")
         #expect(m4Cmd.environment["DXMT_TEMP_O2"] == nil)
         #expect(m4Cmd.environment["WINEDLLOVERRIDES"]?.contains("amd_fidelityfx_dx12=b") == true)
         #expect(m4Cmd.environment["ALLOY_FRAMEGEN"] == nil)
@@ -1186,12 +1213,13 @@ struct BlackwineCoreTests {
         #expect(defaultGameCmd.environment["ALLOY_FRAMEGEN"] == nil)
         #expect(defaultGameCmd.environment["DYLD_INSERT_LIBRARIES"] == nil)
 
-        // Explicit opt-in enables Alloy FrameGen cleanly
+        // Explicit opt-in enables Alloy FrameGen cleanly and suppresses frame pacing on M4 too
         var optInGame = legacyGame
         optInGame.environment["BLACKWINE_ENABLE_FRAMEGEN"] = "1"
         let optInCmd = try m4Backend.launchCommand(for: optInGame, prefix: prefix, runtime: runtime, logLevel: .standard)
         #expect(optInCmd.environment["ALLOY_FRAMEGEN"] == "1")
         #expect(optInCmd.environment["DYLD_INSERT_LIBRARIES"] == runtime.alloyFrameGenDylib.path)
+        #expect(optInCmd.environment["MULLION_FRAME_PACING"] == nil)
 
         let m1Backend = WineBackend(hostSilicon: .m1)
         let generated = try m1Backend.launchCommand(for: optInGame, prefix: prefix, runtime: runtime, logLevel: .standard)
@@ -1200,10 +1228,15 @@ struct BlackwineCoreTests {
         lowLatency.environment["MULLION_FRAME_PACING"] = "0"
         let direct = try m1Backend.launchCommand(for: lowLatency, prefix: prefix, runtime: runtime, logLevel: .standard)
         #expect(direct.environment["MULLION_FRAME_PACING"] == "0")
+        let m4Direct = try m4Backend.launchCommand(for: lowLatency, prefix: prefix, runtime: runtime, logLevel: .standard)
+        #expect(m4Direct.environment["MULLION_FRAME_PACING"] == "0")
         var utility = app
         utility.kind = .application
         let nonGame = try m1Backend.launchCommand(for: utility, prefix: prefix, runtime: runtime, logLevel: .standard)
         #expect(nonGame.environment["MULLION_FRAME_PACING"] == nil)
+        let m4NonGame = try m4Backend.launchCommand(for: utility, prefix: prefix, runtime: runtime, logLevel: .standard)
+        #expect(m4NonGame.environment["MULLION_FRAME_PACING"] == nil)
+        #expect(m4NonGame.environment["MULLION_D3D12_PARALLEL_COMMANDS"] == nil)
 
         // Debug opt-out overrides opt-in cleanly
         var debugDisabledGame = optInGame

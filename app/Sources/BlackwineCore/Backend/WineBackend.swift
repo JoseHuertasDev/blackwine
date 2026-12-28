@@ -561,31 +561,38 @@ public struct WineBackend: Sendable {
                     notes.append("DXMT Metal 3 optimizado para \(hostSilicon.displayName)")
                 }
             }
-            if preM4 {
-                env["MULLION_D3D12_RAYTRACING"] = "0"
-                if app.kind == .game, runtime.hasDXMTD3D12 {
-                    env["MULLION_D3D12_SINGLE_INSTANCE"] = "prepass"
-                    env["MULLION_M3_MARKER_JOIN"] = "1"
+            if runtime.hasDXMTD3D12 {
+                if app.kind == .game {
+                    // Metal-version-agnostic D3D12 shader, replay, and encoding optimizations
+                    // verified active on both Metal 3 (pre-M4) and Metal 4 (M4+).
                     env["MULLION_D3D12_PREDECODE_BUFFER_SRVS"] = "1"
                     env["MULLION_D3D12_PARALLEL_COMMANDS"] = "512"
                     env["MULLION_D3D12_ENCODE_THREADS"] = "4"
                     env["MULLION_D3D12_SPARSE_MASK"] = "1"
                     env["MULLION_D3D12_MASK_WEIGHTS"] = "1"
                     env["MULLION_D3D12_SIMD_SPHERE_BOUNDS"] = "1"
-                    env["MULLION_M3_TAIL_STAMPS"] = "1"
-                    env["MULLION_PIPELINE_REPLAY_THREADS"] = "1"
-                    env["MULLION_M3_DEPTH_BATCH"] = "1"
-                    env["MULLION_M3_ARCHIVE_IDLE"] = "1"
                     env["MULLION_D3D12_RECIPE_CACHE"] = "1"
                     env["MULLION_D3D12_UNIFORM_CASES"] = "1"
                     env["MULLION_D3D12_REUSE_TEXEL_ROWS"] = "1"
                     env["MULLION_D3D12_INTERVAL_BOUNDS"] = "1"
                 }
-            }
-            if runtime.hasDXMTD3D12 {
                 let hostEnv = ProcessInfo.processInfo.environment
                 env["MULLION_D3D12_HOIST_ARRAY_INDEX"] = hostEnv["MULLION_D3D12_HOIST_ARRAY_INDEX"] ?? "1"
                 env["MULLION_D3D12_CONVERT_GUARDS"] = hostEnv["MULLION_D3D12_CONVERT_GUARDS"] ?? "1"
+            }
+            if preM4 {
+                env["MULLION_D3D12_RAYTRACING"] = "0"
+                if app.kind == .game, runtime.hasDXMTD3D12 {
+                    // Metal-3-only / pre-M4 tuning: gated off under Metal 4 in Mullion
+                    // (instance prepass, depth batch, idle archive, M3 timestamp joins)
+                    // or single-thread replay limit for pre-M4 core budgets.
+                    env["MULLION_D3D12_SINGLE_INSTANCE"] = "prepass"
+                    env["MULLION_M3_MARKER_JOIN"] = "1"
+                    env["MULLION_M3_TAIL_STAMPS"] = "1"
+                    env["MULLION_PIPELINE_REPLAY_THREADS"] = "1"
+                    env["MULLION_M3_DEPTH_BATCH"] = "1"
+                    env["MULLION_M3_ARCHIVE_IDLE"] = "1"
+                }
             }
             if runtime.hasFidelityFXStandIn {
                 env["WINEDLLOVERRIDES"] = Self.mergeDLLOverrides(
@@ -610,7 +617,7 @@ public struct WineBackend: Sendable {
             let wantsFrameGen = !frameGenDebugDisabled && frameGenOptIn
             // Pace immediate presents only. Frame generation supplies its own cadence.
             // Per-app environment overrides are applied below.
-            if preM4, app.kind == .game, runtime.hasDXMTD3D12, !wantsFrameGen {
+            if app.kind == .game, runtime.hasDXMTD3D12, !wantsFrameGen {
                 env["MULLION_FRAME_PACING"] = "1"
             }
             if wantsFrameGen {

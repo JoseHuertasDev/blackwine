@@ -14,9 +14,18 @@ if [[ ! -f "$SRC/configure" ]]; then
 fi
 
 if [[ "$STEP" == "configure" || "$STEP" == "all" ]]; then
-  echo "==> Configuring Wine 12 ARM64/ARM64EC/i386..."
+  # Apple M1+ baseline ISA for Wine PE ARM64/ARM64EC DLLs (enables LSE atomics instead of
+  # ARMv8.0 LL/SC loops without -mcpu=apple-m1 loop alignment, avoiding LLVM #47432 in COFF/SEH).
+  # Omitting -g from per-arch PE CFLAGS prevents configure from enabling DWARF debug info bloat
+  # across PE DLLs (including ntdll.dll, which package-runtime.sh cannot llvm-strip safely).
+  PE_ARM64_CFLAGS="${BW_PE_ARM64_CFLAGS:--O2 -march=armv8.5-a+crc+lse+dotprod+fp16+crypto}"
+  PE_I386_CFLAGS="${BW_PE_I386_CFLAGS:--O2}"
+  echo "==> Configuring Wine 12 ARM64/ARM64EC/i386 (host=$BW_HOST_CPU, pe_arm64='$PE_ARM64_CFLAGS')..."
   (
     cd "$SRC"
+    aarch64_CFLAGS="$PE_ARM64_CFLAGS" \
+    arm64ec_CFLAGS="$PE_ARM64_CFLAGS" \
+    i386_CFLAGS="$PE_I386_CFLAGS" \
     ./configure \
       --prefix="$INST" \
       --enable-archs=arm64ec,aarch64,i386 \

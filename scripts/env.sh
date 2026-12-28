@@ -16,12 +16,13 @@ mkdir -p "$BW_SRC" "$BW_BUILD" "$BW_RUNTIME" "$BW_LOGS"
 
 export MACOSX_DEPLOYMENT_TARGET=15.0
 export SDKROOT="$(xcrun --show-sdk-path)"
+export BW_HOST_CPU="${BW_HOST_CPU:-apple-m1}"
 
 HB=/opt/homebrew
 export CC="/usr/bin/clang -arch arm64"
 export CXX="/usr/bin/clang++ -arch arm64"
 export OBJC="/usr/bin/clang -arch arm64"
-export CFLAGS="-O2 -mmacosx-version-min=15.0"
+export CFLAGS="-O2 -mcpu=$BW_HOST_CPU -mmacosx-version-min=15.0"
 export CXXFLAGS="$CFLAGS"
 export OBJCFLAGS="$CFLAGS"
 export CPPFLAGS="-I$HB/include -I$HB/opt/gettext/include -I$HB/opt/freetype/include/freetype2 -I$HB/opt/gnutls/include -I$HB/opt/sdl2/include"
