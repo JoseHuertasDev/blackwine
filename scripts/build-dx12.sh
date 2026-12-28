@@ -7,7 +7,29 @@ JOBS="${JOBS:-4}"
 source "${0:A:h}/env.sh"
 
 SRC="$BW_SRC/mullion"
-LLVM15="$BW_HOME/toolchain/llvm-15.0.7"
+NATIVE_LLVM="${NATIVE_LLVM_PATH:-}"
+if [[ -z "$NATIVE_LLVM" ]]; then
+  if [[ -x "/opt/homebrew/opt/llvm/bin/llvm-config" ]] && \
+     [[ "$(/opt/homebrew/opt/llvm/bin/llvm-config --version 2>/dev/null || true)" == 23.* ]]; then
+    NATIVE_LLVM="/opt/homebrew/opt/llvm"
+  elif [[ -f "$BW_HOME/toolchain/llvm-15.0.7/lib/libLLVMCore.a" ]]; then
+    NATIVE_LLVM="$BW_HOME/toolchain/llvm-15.0.7"
+  fi
+fi
+MESON_NATIVE_FILE=""
+if [[ -n "$NATIVE_LLVM" && -x "$NATIVE_LLVM/bin/clang" ]] && \
+   [[ "$("$NATIVE_LLVM/bin/llvm-config" --version 2>/dev/null || true)" == 23.* ]]; then
+  MESON_NATIVE_FILE="$BW_BUILD/meson-native-llvm23.ini"
+  cat > "$MESON_NATIVE_FILE" <<EOF
+[binaries]
+c = '$NATIVE_LLVM/bin/clang'
+cpp = '$NATIVE_LLVM/bin/clang++'
+objc = '$NATIVE_LLVM/bin/clang'
+objcpp = '$NATIVE_LLVM/bin/clang++'
+ar = '$NATIVE_LLVM/bin/llvm-ar'
+strip = '$NATIVE_LLVM/bin/llvm-strip'
+EOF
+fi
 STAGE="$BW_BUILD/dxmt-stage"
 B_ARM64="$BW_BUILD/dxmt-arm64ec"
 B_I386="$BW_BUILD/dxmt-i386"
@@ -19,8 +41,8 @@ if [[ ! -f "$SRC/meson.build" ]]; then
   echo "error: Mullion source not found at $SRC" >&2
   exit 1
 fi
-if [[ ! -f "$LLVM15/lib/libLLVMCore.a" ]]; then
-  echo "error: static ARM64 LLVM 15 not found at $LLVM15" >&2
+if [[ -z "$NATIVE_LLVM" || ! -f "$NATIVE_LLVM/lib/libLLVMCore.a" ]]; then
+  echo "error: native ARM64 LLVM not found (install Homebrew llvm@23 or set NATIVE_LLVM_PATH)" >&2
   exit 1
 fi
 if [[ ! -x "$BW_RUNTIME/bin/winebuild" ]]; then
@@ -38,11 +60,16 @@ run_meson_build() {
   echo "==> Building DX12/DXMT ($name, -j$JOBS)..."
   (
     unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS OBJCFLAGS CC CXX OBJC SDKROOT MACOSX_DEPLOYMENT_TARGET CONFIG_SITE
+    local native_args=()
+    if [[ -n "$MESON_NATIVE_FILE" ]]; then
+      native_args=(--native-file "$MESON_NATIVE_FILE")
+    fi
     if [[ ! -f "$builddir/build.ninja" ]]; then
       meson setup "$builddir" "$SRC" \
         --cross-file "$crossfile" \
+        "${native_args[@]}" \
         -Dwine_install_path="$BW_RUNTIME" \
-        -Dnative_llvm_path="$LLVM15" \
+        -Dnative_llvm_path="$NATIVE_LLVM" \
         --buildtype release \
         --strip \
         --prefix "$STAGE" \
@@ -51,7 +78,7 @@ run_meson_build() {
     else
       meson configure "$builddir" \
         -Dwine_install_path="$BW_RUNTIME" \
-        -Dnative_llvm_path="$LLVM15" \
+        -Dnative_llvm_path="$NATIVE_LLVM" \
         --prefix "$STAGE" \
         "${extra[@]}" \
         > "$BW_LOGS/dx12-$name-setup.log" 2>&1
@@ -76,6 +103,9 @@ build_arm64ec() {
     "-Dbuild.c_args=['-mcpu=apple-m1']"
     "-Dbuild.cpp_args=['-mcpu=apple-m1']"
   )
+  if grep -q "option('enable_d3d9'" "$SRC/meson.options" 2>/dev/null; then
+    extra+=(-Denable_d3d9=true)
+  fi
   if grep -q "option('enable_ffxapi'" "$SRC/meson.options" 2>/dev/null; then
     extra+=(-Denable_ffxapi=true)
   fi
@@ -83,7 +113,11 @@ build_arm64ec() {
 }
 
 build_i386() {
-  run_meson_build i386 "$B_I386" "$SRC/build-win32.txt" -Denable_d3d12=false
+  local extra=(-Denable_d3d12=false)
+  if grep -q "option('enable_d3d9'" "$SRC/meson.options" 2>/dev/null; then
+    extra+=(-Denable_d3d9=true)
+  fi
+  run_meson_build i386 "$B_I386" "$SRC/build-win32.txt" "${extra[@]}"
 }
 
 refresh_stage_if_newer() {
@@ -127,7 +161,15 @@ install_runtime() {
   fi
   if [[ -f "$STAGE/aarch64-unix/winemetal.so" ]]; then
     cp -f "$STAGE/aarch64-unix/winemetal.so" "$BW_RUNTIME/lib/wine/aarch64-unix/winemetal.so"
-    codesign --force --sign - "$BW_RUNTIME/lib/wine/aarch64-unix/winemetal.so" >/dev/null 2>&1 || true
+    xattr -d com.apple.quarantine "$BW_RUNTIME/lib/wine/aarch64-unix/winemetal.so" 2>/dev/null || true
+    local sign_id
+    sign_id="$(security find-identity -v -p codesigning 2>/dev/null \
+      | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1 || true)"
+    if [[ -n "$sign_id" && "${BLACKWINE_ADHOC_SIGN:-0}" != "1" ]]; then
+      codesign --force --options runtime --sign "$sign_id" "$BW_RUNTIME/lib/wine/aarch64-unix/winemetal.so" >/dev/null 2>&1 || true
+    else
+      codesign --force --sign - "$BW_RUNTIME/lib/wine/aarch64-unix/winemetal.so" >/dev/null 2>&1 || true
+    fi
   fi
 
   for pfx in "${PREFIXES[@]}"; do
