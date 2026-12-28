@@ -11,4 +11,4 @@ Include:
 
 ## Clean-Room & Licensing Boundary
 
-BlackWine maintains a strict clean-room policy (see [`docs/adr/0001-arquitectura-wine-arm64-fex.md`](../docs/adr/0001-arquitectura-wine-arm64-fex.md)) under GPL-3.0, LGPL-2.1+, LGPL-3.0, and MIT. Never submit code, headers, or symbols derived from proprietary Apple software (such as `D3DMetal.framework`) or closed-source translators.
+BlackWine maintains a strict clean-room policy (see the [source checks](../tools/cleanroom/check.sh) and [license notices](../app/NOTICE.md)) under GPL-3.0, LGPL-2.1+, LGPL-3.0, and MIT. Never submit code, headers, or symbols derived from proprietary Apple software (such as `D3DMetal.framework`) or closed-source translators.

@@ -77,11 +77,11 @@ zsh scripts/release.sh 1.0.0
 
 Use a clean, full checkout with tags, a prepared Wine and FEX runtime in `BW_HOME` (defaults to `~/.blackwine`), and the clean sources and toolchains pinned in [sources.lock](sources.lock). Use a dedicated build directory if another session is using the runtime. Sign in with GitHub CLI and configure a Developer ID Application identity, the loader provisioning profile and the `blackwine-notary` keychain profile. Override the profile names with `BLACKWINE_LOADER_PROFILE` and `BLACKWINE_NOTARY_PROFILE`.
 
-Commit the release notes under `docs/estado/` using the tag as the filename with a Markdown extension. The first paragraph is the single-line update summary. Push the release commit and run [publish-beta.py](scripts/publish-beta.py) with the exact next version. For example, [beta 5](docs/estado/v0.1.0-beta.5.md) used these commands.
+Commit the release notes under `docs/estado/` using the tag as the filename with a Markdown extension. The first paragraph is the single-line update summary. Push the release commit and run [publish-beta.py](scripts/publish-beta.py) with the exact next version. For example, the commands for [beta 13](docs/estado/v0.1.0-beta.13.md) are shown below.
 
 ```zsh
-python3 scripts/publish-beta.py 0.1.0-beta.5
-python3 scripts/publish-beta.py 0.1.0-beta.5 --publish
+python3 scripts/publish-beta.py 0.1.0-beta.13
+python3 scripts/publish-beta.py 0.1.0-beta.13 --publish
 ```
 
 The first command runs preflight checks. Use `--build` to build and notarize locally. The `--publish` command runs the tests, rebuilds Mullion and Alloy, signs and notarizes the release, checks the update ZIP and uploads four assets to a draft. It compares their GitHub digests with the local files before publishing as Latest for the in-app updater. A failed upload can leave a draft for inspection. The script never overwrites a published tag. Signing timestamps and notarization tickets vary between builds.
@@ -111,12 +111,8 @@ BlackWine is free and open source under GPL-3.0, with all features available in 
 
 | Looking for… | Read |
 | --- | --- |
-| Product rules & repo map | [CLAUDE.md](CLAUDE.md) |
-| Consolidated current status | [docs/estado/2026-12-17-estado-actual.md](docs/estado/2026-12-17-estado-actual.md) |
-| Architecture decision record | [docs/adr/0001-arquitectura-wine-arm64-fex.md](docs/adr/0001-arquitectura-wine-arm64-fex.md) |
-| Current milestone roadmap | [docs/plan/0004-plan-wine-arm64.md](docs/plan/0004-plan-wine-arm64.md) |
-| Production & v1.0 release plan | [docs/plan/0005-plan-produccion.md](docs/plan/0005-plan-produccion.md) |
-| FEX HW TSO & AOT technical spec | [docs/specs/0030-fex-tso-aot.md](docs/specs/0030-fex-tso-aot.md) |
+| Repository map | [Tools and directories](tools/README.md#estructura) |
+| Release notes and downloads | [BlackWine releases](https://github.com/JoseHuertasDev/blackwine/releases) |
 | Open-source attribution & notices | [app/NOTICE.md](app/NOTICE.md) |
 | Pinned commits & forks | [sources.lock](sources.lock) |
 

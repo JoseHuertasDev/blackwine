@@ -63,6 +63,15 @@ class LinksTest(unittest.TestCase):
         result = self.repo.links("--map")
         self.assertEqual(result.returncode, 0, result.stdout)
 
+    def test_map_in_tools_readme_and_earlier_revision(self):
+        git(self.repo.path, "mv", "CLAUDE.md", "tools/README.md")
+        self.repo.commit("move folder map")
+        for ref in ("HEAD", "HEAD~1"):
+            result = self.repo.links("--map", "--ref", ref)
+            self.assertEqual(result.returncode, 0, result.stdout)
+        self.repo.write("tools/README.md", "# No map\n")
+        self.assertEqual(self.repo.links("--map").returncode, 1)
+
     def test_map_undocumented_folder(self):
         self.repo.write("docs/nuevo/a.md", "x\n"); self.repo.commit("new folder")
         result = self.repo.links("--map")

@@ -2,6 +2,16 @@
 
 Utilidades de verificación del repositorio. Los scripts de bootstrap, compilación y empaquetado del runtime viven en `scripts/`.
 
+## Estructura
+
+- `app/Sources/` y `app/Tests/` contienen la app, las herramientas de línea de comandos y sus pruebas.
+- `assets/` contiene los recursos gráficos y `packaging/homebrew/` la distribución para Homebrew.
+- `scripts/` reúne los scripts de compilación y publicación. Las notas de cada beta van en `docs/estado/`.
+- `server/telemetry/` recibe los informes de rendimiento. `tests/dx12-smoke/` prueba el runtime gráfico.
+- `tools/cleanroom/`, `tools/docs/` y `tools/perf/` verifican las fuentes, los enlaces y el rendimiento.
+- `.github/ISSUE_TEMPLATE/` y `.github/workflows/` definen los formularios y la integración continua.
+- `.claude/skills/` contiene guías de desarrollo.
+
 ## `cleanroom/` — clean-room, licencias y portabilidad
 
 | Script | Para qué |
@@ -12,7 +22,7 @@ Utilidades de verificación del repositorio. Los scripts de bootstrap, compilaci
 
 | Script | Para qué |
 |---|---|
-| `tools/docs/links.py [--map \| --ref REV \| --new-since BASE]` | Verifica enlaces Markdown y rutas de código en los `.md`, detecta documentos huérfanos (`--orphans`) y valida que `## Estructura` de `CLAUDE.md` coincida con las carpetas de nivel 1 y 2 (`--map`). |
+| `tools/docs/links.py [--map \| --ref REV \| --new-since BASE]` | Verifica enlaces Markdown y rutas de código en los `.md`, detecta documentos huérfanos (`--orphans`) y valida que la sección Estructura de esta guía coincida con las carpetas de nivel 1 y 2 (`--map`). |
 | `tools/docs/test_links.py` | Suite `unittest` para `tools/docs/links.py`. |
 
 ## `perf/` — Túnel de Viento y perfilado empírico

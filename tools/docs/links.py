@@ -9,7 +9,7 @@ Usage: tools/docs/links.py [--ref REV] [--orphans | --map | --new-since BASE] [-
   --history: separates HISTORY (path existed in git: `git log --all -- path`) from BROKEN.
   --orphans: lists tracked .md files not referenced by any other tracked file.
   --map: compares the tracked folders of level 1 and 2 against the folder paths in
-         backticks of the "## Estructura" section of CLAUDE.md:
+         backticks of "## Estructura" in tools/README.md (CLAUDE.md in older revisions):
            UNDOCUMENTED <dir>  tracked folder of level 1 or 2 missing from that section:
                                every one must be listed (a level-1 folder is covered by
                                a listed child; a listed parent does NOT cover an unlisted
@@ -114,15 +114,16 @@ def structure_section(text):
 
 def check_map(tree):
     """Prints UNDOCUMENTED/STALE findings; returns their count."""
-    if "CLAUDE.md" not in tree.file_set:
-        print("MAP-ERROR CLAUDE.md not tracked"); return 1
+    source = "CLAUDE.md" if "CLAUDE.md" in tree.file_set else "tools/README.md"
+    if source not in tree.file_set:
+        print(f"MAP-ERROR {source} not tracked"); return 1
     listed, ignored = set(), set()
-    for line in structure_section(tree.read_many(["CLAUDE.md"])["CLAUDE.md"]):
+    for line in structure_section(tree.read_many([source])[source]):
         for target in BACKTICK_DIR.findall(line):
             if target.startswith(("~", "/", ".")) and not target.startswith((".claude/", ".github/")): continue
             (ignored if IGNORED_MARK.search(line) else listed).add(target.rstrip("/"))
     if not listed:
-        print("MAP-ERROR no folder paths in the '## Estructura' section of CLAUDE.md"); return 1
+        print(f"MAP-ERROR no folder paths in the '## Estructura' section of {source}"); return 1
     real = {directory for directory in tree.dirs if directory.count("/") <= 1}
     findings = 0
     for directory in sorted(real):
