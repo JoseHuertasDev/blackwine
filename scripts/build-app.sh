@@ -61,6 +61,11 @@ chmod 755 "$OUT_APP/Contents/MacOS/blackwine" "$OUT_APP/Contents/MacOS/blackwine
 cp "$APP_PKG/LICENSE" "$OUT_APP/Contents/Resources/LICENSE"
 cp "$APP_PKG/NOTICE.md" "$OUT_APP/Contents/Resources/NOTICE.md"
 
+# Bundle FEX AOT .pdata pre-seeding script into Resources/scripts/.
+mkdir -p "$OUT_APP/Contents/Resources/scripts"
+cp "$REPO_ROOT/scripts/fex-preseed-pdata.py" "$OUT_APP/Contents/Resources/scripts/fex-preseed-pdata.py"
+chmod 644 "$OUT_APP/Contents/Resources/scripts/fex-preseed-pdata.py"
+
 # Generate sleek monochrome/graphite Apple-style AppIcon.icns using Swift CoreGraphics.
 ICON_GEN="$(mktemp -t bw-icon).swift"
 cat > "$ICON_GEN" <<'SWIFT'
