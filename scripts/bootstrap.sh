@@ -151,7 +151,7 @@ sync_repo() {
     if [[ "$upstream_url" != "$origin_url" ]]; then
       git -C "$dir" remote add upstream "$upstream_url"
     fi
-    git -C "$dir" fetch --depth 1 --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+    git -C "$dir" fetch --depth 1 --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
     git -C "$dir" checkout --detach "refs/tags/${tag}^{commit}"
   else
     # Keep existing origin URL if already configured, ensure upstream remote exists
@@ -169,7 +169,7 @@ sync_repo() {
     cur="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
     if [[ -z "$expected" ]]; then
       echo "==> Fetching $name (tag $tag)..."
-      git -C "$dir" fetch --depth 1 --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+      git -C "$dir" fetch --depth 1 --no-tags origin "refs/tags/${tag}:refs/tags/${tag}"
       expected="$(git -C "$dir" rev-parse --verify "refs/tags/${tag}^{commit}")"
     fi
     if [[ "$cur" != "$expected" ]]; then
