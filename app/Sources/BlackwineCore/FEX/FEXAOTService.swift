@@ -48,20 +48,33 @@ public actor FEXAOTService {
         ]
     }
 
+    private static let logger = Logger(subsystem: "io.blackwine.app", category: "FEXAOTService")
+
     public let cacheDirectory: URL
     public let compilerTimeoutSeconds: Double
     public private(set) var state: FEXAOTState = .idle
+    public private(set) var lastPreseedError: String?
     private var scheduledTask: Task<Void, Never>?
     private var activeProcess: ProcessBox?
+    private var runGeneration: UInt64 = 0
+    private let pythonExecutable: URL?
+    private let pythonSearchCandidates: [URL]
+    private let preseedScriptURL: URL?
     private let onStateChange: (@Sendable (FEXAOTState) -> Void)?
 
     public init(
         cacheDirectory: URL = FEXAOTService.defaultCacheDirectory,
         compilerTimeoutSeconds: Double = 120.0,
+        pythonExecutable: URL? = nil,
+        pythonSearchCandidates: [URL] = FEXAOTService.defaultPython3Candidates,
+        preseedScriptURL: URL? = nil,
         onStateChange: (@Sendable (FEXAOTState) -> Void)? = nil
     ) {
         self.cacheDirectory = cacheDirectory
         self.compilerTimeoutSeconds = compilerTimeoutSeconds
+        self.pythonExecutable = pythonExecutable
+        self.pythonSearchCandidates = pythonSearchCandidates
+        self.preseedScriptURL = preseedScriptURL
         self.onStateChange = onStateChange
     }
 
@@ -83,12 +96,28 @@ public actor FEXAOTService {
 
     /// Cancels any background AOT pass cleanly (called when a foreground app starts or blackwine quits).
     public func cancelIfRunning() {
+        runGeneration &+= 1
         scheduledTask?.cancel()
         scheduledTask = nil
         if let proc = activeProcess {
             activeProcess = nil
             proc.terminate()
         }
+        if case .optimizing = state {
+            updateState(.idle)
+        }
+    }
+
+    private func isRunCancelled(_ generation: UInt64) -> Bool {
+        Task.isCancelled || runGeneration != generation
+    }
+
+    private func finishIfCancelled(_ generation: UInt64) -> Bool {
+        guard isRunCancelled(generation) else { return false }
+        if runGeneration == generation {
+            updateState(.idle)
+        }
+        return true
     }
 
     /// Schedules a debounced, low-priority AOT compilation pass after installation or app exit.
@@ -114,59 +143,97 @@ public actor FEXAOTService {
     }
 
     public func runNow(prefix: WinePrefix, runtime: WineRuntime, targetExecutable: URL? = nil) async {
-        let fm = FileManager.default
-        let newCodemapDir = cacheDirectory.appendingPathComponent("codemap/new", isDirectory: true)
-        try? fm.createDirectory(at: newCodemapDir, withIntermediateDirectories: true)
-        try? fm.createDirectory(at: cacheDirectory.appendingPathComponent("cache"), withIntermediateDirectories: true)
-        Self.importPrefixCodemaps(from: prefix, into: newCodemapDir)
-
-        // Step 1: Optional PE `.pdata` pre-seeding script if present in the repo/bundle.
-        if let exe = targetExecutable, let preseedScript = Self.locatePreseedScript() {
-            updateState(.optimizing("Pre-sembrando mapa de código (.pdata) para \(exe.lastPathComponent)…"))
-            _ = await runLowPriority(
-                executable: URL(fileURLWithPath: "/usr/bin/python3"),
-                arguments: [preseedScript.path, exe.path],
-                environment: Self.environment(cacheDirectory: cacheDirectory),
-                timeoutSeconds: compilerTimeoutSeconds
-            )
-            if Task.isCancelled { return }
+        if let priorProcess = activeProcess {
+            activeProcess = nil
+            priorProcess.terminate()
         }
+        runGeneration &+= 1
+        let generation = runGeneration
+        lastPreseedError = nil
 
-        // Step 2: Check whether there are pending codemaps or FEXOfflineCompiler64.exe is available.
-        let statsBefore = cacheStats()
         guard let compiler = Self.locateOfflineCompiler(in: runtime) else {
             updateState(.skipped("FEXOfflineCompiler64.exe aún no está en el runtime"))
             return
         }
+
+        let fileManager = FileManager.default
+        let newCodemapDir = cacheDirectory.appendingPathComponent("codemap/new", isDirectory: true)
+        try? fileManager.createDirectory(at: newCodemapDir, withIntermediateDirectories: true)
+        try? fileManager.createDirectory(at: cacheDirectory.appendingPathComponent("cache"), withIntermediateDirectories: true)
+        Self.importPrefixCodemaps(from: prefix, into: newCodemapDir)
+
+        // Step 1: Optional PE64 `.pdata` pre-seeding script before offline AOT compilation.
+        if let executable = targetExecutable {
+            let isNonX64PE = (try? PEInspector.inspect(executable)).map { $0.machine != .x64 } ?? false
+            if !isNonX64PE {
+                if let preseedScript = preseedScriptURL ?? Self.locatePreseedScript() {
+                    if let python = pythonExecutable ?? Self.locatePython3(candidates: pythonSearchCandidates) {
+                        if finishIfCancelled(generation) { return }
+                        updateState(.optimizing("Pre-sembrando mapa de código (.pdata) para \(executable.lastPathComponent)…"))
+                        let preseedResult = await runLowPriority(
+                            executable: python,
+                            arguments: Self.preseedArguments(
+                                script: preseedScript,
+                                executable: executable,
+                                prefix: prefix,
+                                cacheDirectory: cacheDirectory
+                            ),
+                            environment: Self.environment(cacheDirectory: cacheDirectory),
+                            timeoutSeconds: compilerTimeoutSeconds,
+                            generation: generation
+                        )
+                        if finishIfCancelled(generation) { return }
+                        if preseedResult.exitCode != 0 {
+                            let message = Self.formatProcessFailure(prefix: "FEX .pdata pre-seed failed", result: preseedResult)
+                            lastPreseedError = message
+                            Self.logger.error("\(message, privacy: .public)")
+                        }
+                    } else {
+                        Self.logger.notice("Python 3 not found; skipping optional FEX .pdata pre-seeding")
+                    }
+                } else {
+                    Self.logger.notice("FEX .pdata pre-seed script not found; skipping optional pre-seeding")
+                }
+            }
+        }
+
+        if finishIfCancelled(generation) { return }
+
+        // Step 2: Compile pending or ready codemaps with FEXOfflineCompiler64.exe.
+        let statsBefore = cacheStats()
         guard statsBefore.pendingCodeMaps > 0 || statsBefore.readyCodeMaps > 0 else {
-            updateState(.skipped("Sin nuevos mapas de código FEX por compilar"))
+            if let preseedError = lastPreseedError {
+                updateState(.failed(preseedError))
+            } else {
+                updateState(.skipped("Sin nuevos mapas de código FEX por compilar"))
+            }
             return
         }
 
         updateState(.optimizing("Optimizando caché FEX AOT en segundo plano…"))
-        var env = Self.environment(cacheDirectory: cacheDirectory)
-        env["WINEPREFIX"] = prefix.path.path
-        env["WINEDEBUG"] = "-all"
-        env["WINE_NO_WAIT_WINDOW"] = "1"
-        env["BLACKWINE_NO_DOCK"] = "1"
-        if runtime.hasMSync { env["WINEMSYNC"] = "1" }
+        var compilerEnvironment = Self.environment(cacheDirectory: cacheDirectory)
+        compilerEnvironment["WINEPREFIX"] = prefix.path.path
+        compilerEnvironment["WINEDEBUG"] = "-all"
+        compilerEnvironment["WINE_NO_WAIT_WINDOW"] = "1"
+        compilerEnvironment["BLACKWINE_NO_DOCK"] = "1"
+        if runtime.hasMSync { compilerEnvironment["WINEMSYNC"] = "1" }
 
-        let status = await runLowPriority(
+        let compilerResult = await runLowPriority(
             executable: runtime.wineBinary,
             arguments: [compiler.path, "process-all"],
-            environment: env,
-            timeoutSeconds: compilerTimeoutSeconds
+            environment: compilerEnvironment,
+            timeoutSeconds: compilerTimeoutSeconds,
+            generation: generation
         )
 
-        if Task.isCancelled {
-            updateState(.idle)
-            return
-        }
-        if status == 0 {
+        if finishIfCancelled(generation) { return }
+        if compilerResult.exitCode == 0 {
             let after = cacheStats()
             updateState(.completed(compiledCount: after.compiledCaches, at: Date()))
         } else {
-            updateState(.failed("FEXOfflineCompiler finalizó con código \(status)"))
+            let message = Self.formatProcessFailure(prefix: "FEXOfflineCompiler failed", result: compilerResult)
+            Self.logger.error("\(message, privacy: .public)")
+            updateState(.failed(message))
         }
     }
 
@@ -197,16 +264,88 @@ public actor FEXAOTService {
         return candidates.first { fm.fileExists(atPath: $0.path) }
     }
 
-    public static func locatePreseedScript() -> URL? {
-        let fm = FileManager.default
+    public static func preseedArguments(
+        script: URL,
+        executable: URL,
+        prefix: WinePrefix,
+        cacheDirectory: URL
+    ) -> [String] {
+        [
+            script.path,
+            "--prefix", prefix.path.path,
+            "--cache-dir", cacheDirectory.path,
+            executable.path,
+        ]
+    }
+
+    public static func locatePreseedScript(
+        resourceURL: URL? = Bundle.main.resourceURL,
+        executableURL: URL? = Bundle.main.executableURL,
+        parentAppPath: String? = Bundle.main.object(forInfoDictionaryKey: "BlackwineParentAppPath") as? String,
+        currentDirectoryURL: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true),
+        fallbackAppURLs: [URL] = [
+            URL(fileURLWithPath: "/Applications/BlackWine.app", isDirectory: true),
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/BlackWine.app", isDirectory: true),
+        ]
+    ) -> URL? {
+        let fileManager = FileManager.default
+        let scriptRelativePath = "scripts/fex-preseed-pdata.py"
         var candidates: [URL] = []
-        if let res = Bundle.main.resourceURL?.appendingPathComponent("scripts/fex-preseed-pdata.py") {
-            candidates.append(res)
+        if let resourceURL {
+            candidates.append(resourceURL.appendingPathComponent(scriptRelativePath))
         }
-        let cwd = URL(fileURLWithPath: fm.currentDirectoryPath, isDirectory: true)
-        candidates.append(cwd.appendingPathComponent("scripts/fex-preseed-pdata.py"))
-        candidates.append(cwd.deletingLastPathComponent().appendingPathComponent("scripts/fex-preseed-pdata.py"))
-        return candidates.first { fm.fileExists(atPath: $0.path) }
+        if let executableURL {
+            // Supports CLI tools inside Contents/MacOS/ (e.g. blackwinectl) where Bundle.main.resourceURL is Contents/MacOS.
+            let siblingResources = executableURL
+                .resolvingSymlinksInPath()
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Resources/\(scriptRelativePath)")
+            candidates.append(siblingResources)
+        }
+        if let parentAppPath, !parentAppPath.isEmpty {
+            let parentScript = URL(fileURLWithPath: parentAppPath, isDirectory: true)
+                .appendingPathComponent("Contents/Resources/\(scriptRelativePath)")
+            candidates.append(parentScript)
+        }
+        candidates.append(currentDirectoryURL.appendingPathComponent(scriptRelativePath))
+        candidates.append(currentDirectoryURL.deletingLastPathComponent().appendingPathComponent(scriptRelativePath))
+        for appURL in fallbackAppURLs {
+            candidates.append(appURL.appendingPathComponent("Contents/Resources/\(scriptRelativePath)"))
+        }
+        return candidates.first { fileManager.fileExists(atPath: $0.path) }
+    }
+
+    // Deliberately excludes `/usr/bin/python3`, which on clean macOS is an `xcrun` shim that pops up a CLT install dialog.
+    public static let defaultPython3Candidates: [URL] = [
+        URL(fileURLWithPath: "/opt/homebrew/bin/python3"),
+        URL(fileURLWithPath: "/usr/local/bin/python3"),
+        URL(fileURLWithPath: "/Library/Frameworks/Python.framework/Versions/Current/bin/python3"),
+        URL(fileURLWithPath: "/Library/Developer/CommandLineTools/usr/bin/python3"),
+        URL(fileURLWithPath: "/Applications/Xcode.app/Contents/Developer/usr/bin/python3"),
+    ]
+
+    public static func locatePython3(
+        candidates: [URL] = FEXAOTService.defaultPython3Candidates
+    ) -> URL? {
+        let fileManager = FileManager.default
+        return candidates.first { fileManager.isExecutableFile(atPath: $0.path) }
+    }
+
+    private struct ProcessResult: Sendable {
+        let exitCode: Int32
+        let standardError: String
+    }
+
+    private static func formatProcessFailure(prefix: String, result: ProcessResult) -> String {
+        let detail = result.standardError
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .last { !$0.isEmpty }
+        if let detail {
+            return "\(prefix) (exit \(result.exitCode)): \(detail)"
+        }
+        return "\(prefix) (exit \(result.exitCode))"
     }
 
     private final class ProcessBox: @unchecked Sendable {
@@ -233,18 +372,26 @@ public actor FEXAOTService {
         executable: URL,
         arguments: [String],
         environment: [String: String],
-        timeoutSeconds: Double
-    ) async -> Int32 {
-        if Task.isCancelled { return -1 }
+        timeoutSeconds: Double,
+        generation: UInt64
+    ) async -> ProcessResult {
+        if isRunCancelled(generation) { return ProcessResult(exitCode: -1, standardError: "") }
+
+        let fileManager = FileManager.default
+        let standardErrorURL = fileManager.temporaryDirectory.appendingPathComponent("bw-fex-aot-stderr-\(UUID().uuidString).log")
+        fileManager.createFile(atPath: standardErrorURL.path, contents: nil)
+        defer { try? fileManager.removeItem(at: standardErrorURL) }
+        let standardErrorHandle = try? FileHandle(forWritingTo: standardErrorURL)
 
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
-        var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DYLD_") && !$0.key.hasPrefix("LD_") }
-        env.merge(environment) { _, new in new }
-        process.environment = env
+        var mergedEnvironment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DYLD_") && !$0.key.hasPrefix("LD_") }
+        mergedEnvironment.merge(environment) { _, new in new }
+        process.environment = mergedEnvironment
+        process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        process.standardError = standardErrorHandle ?? FileHandle.nullDevice
         process.qualityOfService = .utility
 
         let box = ProcessBox(process)
@@ -263,7 +410,7 @@ public actor FEXAOTService {
         defer { watchdog?.cancel() }
 
         let resumed = OSAllocatedUnfairLock(initialState: false)
-        return await withTaskCancellationHandler {
+        let exitCode = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let finish: @Sendable (Int32) -> Void = { code in
                     let shouldResume = resumed.withLock { already in
@@ -276,16 +423,18 @@ public actor FEXAOTService {
                     }
                 }
 
-                process.terminationHandler = { proc in
-                    finish(proc.terminationStatus)
+                process.terminationHandler = { finishedProcess in
+                    finish(finishedProcess.terminationStatus)
                 }
 
                 do {
                     try process.run()
+                    try? standardErrorHandle?.close()
                     if Task.isCancelled {
                         box.terminate()
                     }
                 } catch {
+                    try? standardErrorHandle?.close()
                     process.terminationHandler = nil
                     finish(-1)
                 }
@@ -293,6 +442,16 @@ public actor FEXAOTService {
         } onCancel: {
             box.terminate()
         }
+
+        let standardErrorText: String
+        if let readHandle = try? FileHandle(forReadingFrom: standardErrorURL),
+           let data = try? readHandle.read(upToCount: 4096) {
+            try? readHandle.close()
+            standardErrorText = String(decoding: data, as: UTF8.self)
+        } else {
+            standardErrorText = ""
+        }
+        return ProcessResult(exitCode: exitCode, standardError: standardErrorText)
     }
 
     private func updateState(_ newState: FEXAOTState) {
