@@ -227,7 +227,7 @@ else
   UPDATE_URL="https://github.com/JoseHuertasDev/blackwine/releases/download/v$VERSION/$ZIP_NAME"
 fi
 
-RELEASE_NOTES="${BLACKWINE_RELEASE_NOTES:-BlackWine $VERSION (Native Apple Silicon ARM64 for macOS 27.0+, Wine ${WINE_COMMIT[1,7]}, FEX ${FEX_COMMIT[1,7]}, Mullion ${MULLION_COMMIT[1,7]})}"
+RELEASE_NOTES="${BLACKWINE_RELEASE_NOTES:-BlackWine $VERSION (Native Apple Silicon ARM64 for macOS 27.0+, Wine $WINE_TAG, FEX $FEX_TAG, Mullion $MULLION_TAG)}"
 
 python3 - "$DIST_DIR/latest.json" "$VERSION" "$BUILD_NUMBER" "$UPDATE_URL" "$ZIP_SHA256" "$ZIP_SIZE" "$RELEASE_NOTES" <<'PY'
 import json

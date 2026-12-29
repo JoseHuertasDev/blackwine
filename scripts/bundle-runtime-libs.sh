@@ -18,6 +18,7 @@ ROOT_DYLIBS=(
   "$HB/opt/freetype/lib/libfreetype.6.dylib"
   "$HB/opt/gnutls/lib/libgnutls.30.dylib"
   "$HB/opt/sdl2/lib/libSDL2-2.0.0.dylib"
+  "$HB/opt/sdl3/lib/libSDL3.0.dylib"
   "$HB/opt/gettext/lib/libintl.8.dylib"
 )
 
@@ -71,6 +72,11 @@ for d in "${ROOT_DYLIBS[@]}"; do
   fi
 done
 
+# sdl2-compat dlopen()s @loader_path/libSDL3.dylib rather than linking via LC_LOAD_DYLIB.
+if [[ -f "$LIB_DIR/libSDL3.0.dylib" ]]; then
+  ln -sfn "libSDL3.0.dylib" "$LIB_DIR/libSDL3.dylib"
+fi
+
 echo "==> Rewriting Wine unixlib RPATHs and absolute install names..."
 for so in "$UNIX_DIR"/*.so; do
   [[ -f "$so" ]] || continue
@@ -86,7 +92,7 @@ for so in "$UNIX_DIR"/*.so; do
 done
 
 echo "==> Verifying zero /opt/homebrew or /Users references in bundled runtime..."
-BAD="$(otool -L "$LIB_DIR"/*.dylib "$UNIX_DIR"/*.so "$RUNTIME_DIR/lib/frame-gen"/*.dylib 2>/dev/null \
+BAD="$(otool -L "$LIB_DIR"/*.dylib(N) "$UNIX_DIR"/*.so(N) "$RUNTIME_DIR/lib/frame-gen"/*.dylib(N) 2>/dev/null \
   | grep -E '^\t' | grep -E "($HB/|/Users/)" || true)"
 if [[ -n "$BAD" ]]; then
   echo "error: non-portable dylib references remain:" >&2

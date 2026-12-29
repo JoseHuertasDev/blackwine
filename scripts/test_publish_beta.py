@@ -26,6 +26,32 @@ class BetaTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     release.check_assets(invalid, [asset])
 
+    def test_parse_source_pins_ignores_toolchain_tags(self):
+        lock = (
+            'WINE_FORK_HTTPS="https://example.com/wine.git"\n'
+            'WINE_TAG="wine-beta.15"\n'
+            'FEX_FORK_HTTPS="https://example.com/wine.git"\n'
+            'FEX_TAG="fex-beta.15"\n'
+            'MULLION_FORK_HTTPS="https://example.com/mullion.git"\n'
+            'MULLION_TAG="mullion-beta.14"\n'
+            'ALLOY_FORK_HTTPS="https://example.com/alloy.git"\n'
+            'ALLOY_TAG="alloy-beta.14"\n'
+            'LLVM15_TAG="llvmorg-15.0.7"\n'
+        )
+        pins = release.parse_source_pins(lock)
+        self.assertEqual(set(pins.keys()), {"wine", "fex", "mullion", "alloy"})
+        self.assertEqual(pins["wine"], ("https://example.com/wine.git", "wine-beta.15"))
+
+    def test_peel_ls_remote_tag_prefers_annotated_commit(self):
+        tag_obj = "1" * 40
+        commit = "a" * 40
+        out = f"{tag_obj}\trefs/tags/wine-beta.15\n{commit}\trefs/tags/wine-beta.15^{{}}\n"
+        self.assertEqual(release.peel_ls_remote_tag(out, "wine-beta.15"), commit)
+        light = f"{commit}\trefs/tags/wine-beta.15\n"
+        self.assertEqual(release.peel_ls_remote_tag(light, "wine-beta.15"), commit)
+        with self.assertRaises(SystemExit):
+            release.peel_ls_remote_tag("", "wine-beta.15")
+
 
 if __name__ == "__main__":
     unittest.main()
