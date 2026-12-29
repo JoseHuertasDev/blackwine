@@ -561,6 +561,16 @@ public struct WineBackend: Sendable {
                     notes.append("DXMT Metal 3 optimizado para \(hostSilicon.displayName)")
                 }
             }
+            if runtime.hasDXMTD3D12 {
+                if app.kind == .game {
+                    // Preserve the D3D12 pipeline replay recipe list across shader cache version
+                    // bumps on both Metal 3 (pre-M4) and Metal 4 (M4+).
+                    env["MULLION_D3D12_RECIPE_CACHE"] = "1"
+                }
+                let hostEnv = ProcessInfo.processInfo.environment
+                env["MULLION_D3D12_HOIST_ARRAY_INDEX"] = hostEnv["MULLION_D3D12_HOIST_ARRAY_INDEX"] ?? "1"
+                env["MULLION_D3D12_CONVERT_GUARDS"] = hostEnv["MULLION_D3D12_CONVERT_GUARDS"] ?? "1"
+            }
             if preM4 {
                 env["MULLION_D3D12_RAYTRACING"] = "0"
                 if app.kind == .game, runtime.hasDXMTD3D12 {
@@ -576,16 +586,10 @@ public struct WineBackend: Sendable {
                     env["MULLION_PIPELINE_REPLAY_THREADS"] = "1"
                     env["MULLION_M3_DEPTH_BATCH"] = "1"
                     env["MULLION_M3_ARCHIVE_IDLE"] = "1"
-                    env["MULLION_D3D12_RECIPE_CACHE"] = "1"
                     env["MULLION_D3D12_UNIFORM_CASES"] = "1"
                     env["MULLION_D3D12_REUSE_TEXEL_ROWS"] = "1"
                     env["MULLION_D3D12_INTERVAL_BOUNDS"] = "1"
                 }
-            }
-            if runtime.hasDXMTD3D12 {
-                let hostEnv = ProcessInfo.processInfo.environment
-                env["MULLION_D3D12_HOIST_ARRAY_INDEX"] = hostEnv["MULLION_D3D12_HOIST_ARRAY_INDEX"] ?? "1"
-                env["MULLION_D3D12_CONVERT_GUARDS"] = hostEnv["MULLION_D3D12_CONVERT_GUARDS"] ?? "1"
             }
             if runtime.hasFidelityFXStandIn {
                 env["WINEDLLOVERRIDES"] = Self.mergeDLLOverrides(
