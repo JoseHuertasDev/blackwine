@@ -39,6 +39,30 @@ for arg in "$@"; do
   esac
 done
 
+BW_HOME="${BW_HOME:-$HOME/.blackwine}"
+BW_SRC="${BW_SRC:-$BW_HOME/src}"
+
+resolve_component_commit() {
+  local name="$1" tag="$2"
+  local sha=""
+  if [[ -d "$BW_SRC/$name/.git" ]]; then
+    sha="$(git -C "$BW_SRC/$name" rev-parse --verify "refs/tags/${tag}^{commit}" 2>/dev/null || true)"
+  fi
+  if [[ -n "$sha" ]]; then
+    print -r -- "$sha"
+  elif [[ "$EMBED_RUNTIME" == "1" ]]; then
+    echo "error: could not resolve tag '$tag' for '$name' in $BW_SRC/$name" >&2
+    exit 1
+  else
+    print -r -- "$tag"
+  fi
+}
+
+WINE_COMMIT="$(resolve_component_commit wine "$WINE_TAG")"
+FEX_COMMIT="$(resolve_component_commit fex "$FEX_TAG")"
+MULLION_COMMIT="$(resolve_component_commit mullion "$MULLION_TAG")"
+ALLOY_COMMIT="$(resolve_component_commit alloy "$ALLOY_TAG")"
+
 echo "==> Building BlackWine ($CONFIG, arm64-apple-macosx15.0)..."
 (
   cd "$APP_PKG"
@@ -379,21 +403,22 @@ if [[ "$EMBED_RUNTIME" == "1" ]]; then
 
 This embedded BlackWine runtime ($SHORT_VERSION, macOS ARM64) contains free and open-source software components.
 In accordance with the GNU GPL v3.0 and GNU LGPL v2.1+ licenses, full corresponding source code is published
-at the pinned branches and commits below (matching \`sources.lock\`):
+at the pinned tags and commits below (matching \`sources.lock\`):
 
 - **BlackWine Application & Packaging** (GPL-3.0-or-later)
   - Repository: https://github.com/JoseHuertasDev/blackwine
 - **Wine 12+ ARM64 / ARM64EC / WoW64** (LGPL-2.1-or-later)
-  - Fork: $WINE_FORK_HTTPS (branch \`$WINE_BRANCH\`, commit \`$WINE_COMMIT\`)
+  - Fork: $WINE_FORK_HTTPS (tag \`$WINE_TAG\`, commit \`$WINE_COMMIT\`)
   - Upstream: $WINE_UPSTREAM
 - **FEX ARM64EC / WoW64 x86/x64 Translator** (MIT)
-  - Fork: $FEX_FORK_HTTPS (branch \`$FEX_BRANCH\`, commit \`$FEX_COMMIT\`)
+  - Fork: $FEX_FORK_HTTPS (tag \`$FEX_TAG\`, commit \`$FEX_COMMIT\`)
   - Upstream: $FEX_UPSTREAM
 - **Mullion / DXMT DirectX 10/11/12 -> Metal Engine** (LGPL-2.1-or-later)
-  - Fork: $MULLION_FORK_HTTPS (branch \`$MULLION_BRANCH\`, commit \`$MULLION_COMMIT\`)
+  - Fork: $MULLION_FORK_HTTPS (tag \`$MULLION_TAG\`, commit \`$MULLION_COMMIT\`)
   - Upstream: $MULLION_UPSTREAM
 - **Alloy Frame Generation Helper** (GPL-3.0)
-  - Upstream: $ALLOY_UPSTREAM (tag/branch \`$ALLOY_BRANCH\`, commit \`$ALLOY_COMMIT\`)
+  - Fork: $ALLOY_FORK_HTTPS (tag \`$ALLOY_TAG\`, commit \`$ALLOY_COMMIT\`)
+  - Upstream: $ALLOY_UPSTREAM
 - **Wine Mono** ($WINE_MONO_VERSION, LGPL/MIT/BSD)
   - Archive: $WINE_MONO_URL (SHA-256: \`$WINE_MONO_SHA256\`)
 

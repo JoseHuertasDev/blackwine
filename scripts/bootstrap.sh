@@ -2,7 +2,7 @@
 # Clean-room bootstrapper for blackwine:
 #   1. Verifies / installs Homebrew build dependencies from Brewfile
 #   2. Fetches llvm-mingw (ARM64EC/aarch64/i686 PE cross-compiler) and verifies native ARM64 LLVM 23 (Homebrew llvm)
-#   3. Clones / syncs pinned forks (Wine, FEX, Mullion) + Alloy frame-gen tag from sources.lock
+#   3. Clones / syncs pinned fork tags (Wine, FEX, Mullion, Alloy) from sources.lock
 #
 # Usage:
 #   zsh scripts/bootstrap.sh [--check] [--ssh] [--skip-brew] [--skip-toolchains] [--skip-sources]
@@ -117,7 +117,7 @@ ensure_native_llvm() {
 }
 
 sync_repo() {
-  local name="$1" fork_https="$2" fork_ssh="$3" upstream_url="$4" branch="$5" commit="$6" submodules="$7"
+  local name="$1" fork_https="$2" fork_ssh="$3" upstream_url="$4" tag="$5" submodules="$6"
   local dir="$BW_SRC/$name"
   local origin_url="$fork_https"
   [[ "$USE_SSH" == "1" ]] && origin_url="$fork_ssh"
@@ -127,25 +127,32 @@ sync_repo() {
       fail "$name missing at $dir"
       return
     fi
-    local head dirty
+    local head expected dirty
     head="$(git -C "$dir" rev-parse HEAD 2>/dev/null || echo none)"
+    expected="$(git -C "$dir" rev-parse --verify "refs/tags/${tag}^{commit}" 2>/dev/null || echo missing)"
     dirty="$(git -C "$dir" status --porcelain 2>/dev/null || true)"
-    if [[ "$head" != "$commit" ]]; then
-      fail "$name HEAD is $head, expected $commit (sources.lock)"
+    if [[ "$expected" == "missing" ]]; then
+      fail "$name missing tag $tag at $dir (run: zsh scripts/bootstrap.sh)"
+    elif [[ "$head" != "$expected" ]]; then
+      fail "$name HEAD is $head, expected tag $tag ($expected)"
     elif [[ -n "$dirty" ]]; then
       fail "$name has uncommitted local changes at $dir"
     else
-      ok "$name @ ${head[1,10]} ($branch, clean)"
+      ok "$name @ $tag (${head[1,10]}, clean)"
     fi
     return
   fi
 
   if [[ ! -d "$dir/.git" ]]; then
-    echo "==> Cloning $name ($branch @ ${commit[1,10]})..."
-    git clone --depth 1 --branch "$branch" "$origin_url" "$dir"
+    echo "==> Cloning $name (tag $tag)..."
+    mkdir -p "$dir"
+    git -C "$dir" init -q
+    git -C "$dir" remote add origin "$origin_url"
     if [[ "$upstream_url" != "$origin_url" ]]; then
       git -C "$dir" remote add upstream "$upstream_url"
     fi
+    git -C "$dir" fetch --depth 1 --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+    git -C "$dir" checkout --detach "refs/tags/${tag}^{commit}"
   else
     # Keep existing origin URL if already configured, ensure upstream remote exists
     if ! git -C "$dir" remote get-url upstream >/dev/null 2>&1; then
@@ -157,21 +164,21 @@ sync_repo() {
       fail "$name at $dir has uncommitted changes; commit/push or stash before bootstrapping"
       return
     fi
-    local cur
-    cur="$(git -C "$dir" rev-parse HEAD)"
-    if [[ "$cur" != "$commit" ]]; then
-      echo "==> Fetching $name ($branch -> ${commit[1,10]})..."
-      git -C "$dir" fetch --depth 1 origin "$branch"
-      git -C "$dir" checkout -B "$branch" "$commit"
+    local expected cur
+    expected="$(git -C "$dir" rev-parse --verify "refs/tags/${tag}^{commit}" 2>/dev/null || true)"
+    cur="$(git -C "$dir" rev-parse HEAD 2>/dev/null || true)"
+    if [[ -z "$expected" ]]; then
+      echo "==> Fetching $name (tag $tag)..."
+      git -C "$dir" fetch --depth 1 --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+      expected="$(git -C "$dir" rev-parse --verify "refs/tags/${tag}^{commit}")"
+    fi
+    if [[ "$cur" != "$expected" ]]; then
+      git -C "$dir" checkout --detach "$expected"
     fi
   fi
 
   local cur_after
   cur_after="$(git -C "$dir" rev-parse HEAD)"
-  if [[ "$cur_after" != "$commit" ]]; then
-    git -C "$dir" fetch --depth 1 origin "$commit"
-    git -C "$dir" checkout -B "$branch" "$commit"
-  fi
 
   if [[ -n "$submodules" ]]; then
     echo "==> Updating submodules for $name..."
@@ -181,7 +188,7 @@ sync_repo() {
       git -C "$dir" submodule update --init --depth 1 ${=submodules}
     fi
   fi
-  ok "$name synced @ ${commit[1,10]} ($branch)"
+  ok "$name synced @ $tag (${cur_after[1,10]})"
 }
 
 ensure_wine_mono() {
@@ -228,10 +235,10 @@ if [[ "$SKIP_TOOLCHAINS" == "0" ]]; then
 fi
 if [[ "$SKIP_SOURCES" == "0" ]]; then
   echo "==> Checking / syncing pinned repositories in $BW_SRC..."
-  sync_repo wine    "$WINE_FORK_HTTPS"    "$WINE_FORK_SSH"    "$WINE_UPSTREAM"    "$WINE_BRANCH"    "$WINE_COMMIT"    ""
-  sync_repo fex     "$FEX_FORK_HTTPS"     "$FEX_FORK_SSH"     "$FEX_UPSTREAM"     "$FEX_BRANCH"     "$FEX_COMMIT"     "ALL"
-  sync_repo mullion "$MULLION_FORK_HTTPS" "$MULLION_FORK_SSH" "$MULLION_UPSTREAM" "$MULLION_BRANCH" "$MULLION_COMMIT" "include/native/directx external/nvapi"
-  sync_repo alloy   "$ALLOY_FORK_HTTPS"   "$ALLOY_FORK_SSH"   "$ALLOY_UPSTREAM"   "$ALLOY_BRANCH"   "$ALLOY_COMMIT"   ""
+  sync_repo wine    "$WINE_FORK_HTTPS"    "$WINE_FORK_SSH"    "$WINE_UPSTREAM"    "$WINE_TAG"    ""
+  sync_repo fex     "$FEX_FORK_HTTPS"     "$FEX_FORK_SSH"     "$FEX_UPSTREAM"     "$FEX_TAG"     "ALL"
+  sync_repo mullion "$MULLION_FORK_HTTPS" "$MULLION_FORK_SSH" "$MULLION_UPSTREAM" "$MULLION_TAG" "include/native/directx external/nvapi"
+  sync_repo alloy   "$ALLOY_FORK_HTTPS"   "$ALLOY_FORK_SSH"   "$ALLOY_UPSTREAM"   "$ALLOY_TAG"   ""
 fi
 ensure_wine_mono
 

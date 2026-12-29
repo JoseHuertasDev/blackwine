@@ -46,7 +46,7 @@ ok "license, NOTICE.md, sources.lock, and Brewfile present"
 if [[ -f "$REPO_ROOT/sources.lock" ]]; then
   source "$REPO_ROOT/sources.lock"
   check_src() {
-    local name="$1" expected="$2"
+    local name="$1" tag="$2"
     local dir="$BW_HOME/src/$name"
     if [[ ! -d "$dir/.git" ]]; then
       if [[ "$STRICT_SOURCES" == "1" ]]; then
@@ -56,21 +56,24 @@ if [[ -f "$REPO_ROOT/sources.lock" ]]; then
       fi
       return
     fi
-    local head dirty
+    local head expected dirty
     head="$(git -C "$dir" rev-parse HEAD 2>/dev/null || echo none)"
+    expected="$(git -C "$dir" rev-parse --verify "refs/tags/${tag}^{commit}" 2>/dev/null || echo missing)"
     dirty="$(git -C "$dir" status --porcelain 2>/dev/null || true)"
     if [[ -n "$dirty" ]]; then
       fail "$name ($dir) has uncommitted local edits — commit & push to fork before releasing"
+    elif [[ "$expected" == "missing" ]]; then
+      fail "$name ($dir) missing pinned tag $tag from sources.lock"
     elif [[ "$head" != "$expected" ]]; then
-      fail "$name ($dir) HEAD $head != pinned $expected in sources.lock"
+      fail "$name ($dir) HEAD $head != tag $tag ($expected) in sources.lock"
     else
-      ok "$name pinned & clean @ ${head[1,10]}"
+      ok "$name pinned & clean @ $tag (${head[1,10]})"
     fi
   }
-  check_src wine    "$WINE_COMMIT"
-  check_src fex     "$FEX_COMMIT"
-  check_src mullion "$MULLION_COMMIT"
-  check_src alloy   "$ALLOY_COMMIT"
+  check_src wine    "$WINE_TAG"
+  check_src fex     "$FEX_TAG"
+  check_src mullion "$MULLION_TAG"
+  check_src alloy   "$ALLOY_TAG"
 fi
 
 # 4. Runtime portability check (no /Users/ install_names in unixlibs)

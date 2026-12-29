@@ -42,3 +42,11 @@ fi
 
 export PATH="$SHIMS:$HB/opt/bison/bin:$HB/opt/flex/bin:$HB/opt/gettext/bin:$HB/bin:/usr/bin:/bin:/usr/sbin:/sbin:$MINGW/bin"
 export CONFIG_SITE="$BW_REPO/scripts/config.site"
+
+# Resolve an annotated or lightweight tag in $BW_SRC/<name> to its peeled 40-char commit SHA.
+bw_resolve_tag_sha() {
+  local name="$1" tag="$2"
+  local dir="$BW_SRC/$name"
+  [[ -d "$dir/.git" && -n "$tag" ]] || return 1
+  git -C "$dir" rev-parse --verify "refs/tags/${tag}^{commit}" 2>/dev/null
+}

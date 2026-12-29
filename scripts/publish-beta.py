@@ -50,13 +50,50 @@ def digest(path):
     return h.hexdigest()
 
 
+COMPONENT_KEYS = ("WINE", "FEX", "MULLION", "ALLOY")
+
+
+def parse_source_pins(lock_text):
+    values = dict(re.findall(r'^([A-Z0-9_]+)="([^"]+)"$', lock_text, re.M))
+    pins = {}
+    for key in COMPONENT_KEYS:
+        fork = values.get(f"{key}_FORK_HTTPS")
+        tag = values.get(f"{key}_TAG")
+        require(fork and tag, f"Missing {key}_FORK_HTTPS or {key}_TAG in sources.lock")
+        pins[key.lower()] = (fork, tag)
+    return pins
+
+
+def peel_ls_remote_tag(output, tag):
+    refs = {}
+    for line in output.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            refs[parts[1]] = parts[0]
+    sha = refs.get(f"refs/tags/{tag}^{{}}") or refs.get(f"refs/tags/{tag}")
+    require(sha and re.fullmatch(r"[0-9a-f]{40}", sha), f"Remote tag {tag} not found or invalid")
+    return sha
+
+
+def verify_remote_tags(pins, src_root):
+    resolved = {}
+    for name, (fork, tag) in pins.items():
+        out = read("git", "ls-remote", "--tags", fork, f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
+        remote_sha = peel_ls_remote_tag(out, tag)
+        local_sha = read("git", "-C", str(src_root / name), "rev-parse", "HEAD")
+        require(local_sha == remote_sha,
+                f"{name} local HEAD ({local_sha}) differs from remote tag {tag} ({remote_sha})")
+        resolved[name] = (tag, remote_sha)
+    return resolved
+
+
 def check_assets(assets, files):
     expected = {p.name: (p.stat().st_size, "sha256:" + digest(p)) for p in files}
     actual = {a["name"]: (a["size"], a["digest"]) for a in assets if a["state"] == "uploaded"}
     require(len(assets) == len(files) and actual == expected, "Remote assets differ from the signed build")
 
 
-def inspect_artifacts(version, build, notes, dist):
+def inspect_artifacts(version, build, notes, dist, resolved_sources=None):
     dmg, archive = [dist / f"BlackWine-{version}-arm64.{ext}" for ext in ("dmg", "zip")]
     sums, feed = dist / "SHA256SUMS.txt", dist / "latest.json"
     require(sums.read_text() == "".join(f"{digest(p)}  {p.name}\n" for p in (dmg, archive)), "Bad checksums")
@@ -81,8 +118,16 @@ def inspect_artifacts(version, build, notes, dist):
         require(all(info.get(k) == v for k, v in expected.items()), "Wrong app metadata")
         runtime = app / "Contents/Resources/runtime"
         sources = (runtime / "SOURCES.md").read_text()
-        pins = re.findall(r'^\w+_COMMIT="([0-9a-f]{40})"$', Path("sources.lock").read_text(), re.M)
-        require(len(pins) >= 4 and all(pin in sources for pin in pins), "Runtime source manifest mismatch")
+        if resolved_sources is None:
+            pins = parse_source_pins(Path("sources.lock").read_text())
+            src_root = Path(os.environ.get("BW_SRC") or Path(os.environ.get("BW_HOME", "~/.blackwine")).expanduser() / "src")
+            resolved_sources = {
+                name: (tag, read("git", "-C", str(src_root / name), "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"))
+                for name, (_, tag) in pins.items()
+            }
+        require(len(resolved_sources) == len(COMPONENT_KEYS) and all(
+            tag in sources and sha in sources for tag, sha in resolved_sources.values()
+        ), "Runtime source manifest mismatch")
         require((runtime / "lib/wine/aarch64-windows/d3d12core.dll").is_file(), "Missing D3D12")
         run("env", f"BLACKWINE_RUNTIME={runtime}", app / "Contents/MacOS/blackwinectl", "status")
     return [dmg, archive, feed, sums]
@@ -127,6 +172,7 @@ def main():
                       BLACKWINE_RELEASE_BASE_URL=f"{BASE}/download/{tag}", BLACKWINE_RELEASE_NOTES=notes)
     run("zsh", "scripts/bootstrap.sh", "--check")
     run("zsh", "tools/cleanroom/check.sh", "--strict-sources")
+    resolved_sources = verify_remote_tags(parse_source_pins((ROOT / "sources.lock").read_text()), home / "src")
     run(sys.executable, "tools/docs/links.py", "--map")
     run(sys.executable, "tools/docs/links.py")
     if not (args.publish or args.build):
@@ -141,7 +187,7 @@ def main():
     run("zsh", "scripts/build-dx12.sh", "framegen")
     run("zsh", "tools/cleanroom/check.sh", "--strict-sources")
     run("zsh", "scripts/release.sh", version)
-    files = inspect_artifacts(version, build, notes, ROOT / "dist")
+    files = inspect_artifacts(version, build, notes, ROOT / "dist", resolved_sources)
     if not args.publish:
         return
     require(head == read("git", "rev-parse", "HEAD") and not read("git", "status", "--porcelain"),
