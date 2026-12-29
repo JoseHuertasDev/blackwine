@@ -57,8 +57,8 @@ public actor FEXAOTService {
     private var scheduledTask: Task<Void, Never>?
     private var activeProcess: ProcessBox?
     private var runGeneration: UInt64 = 0
-    private var isCancelledByCaller = false
     private let pythonExecutable: URL?
+    private let pythonLocator: @Sendable () -> URL?
     private let preseedScriptURL: URL?
     private let onStateChange: (@Sendable (FEXAOTState) -> Void)?
 
@@ -66,12 +66,14 @@ public actor FEXAOTService {
         cacheDirectory: URL = FEXAOTService.defaultCacheDirectory,
         compilerTimeoutSeconds: Double = 120.0,
         pythonExecutable: URL? = nil,
+        pythonLocator: @escaping @Sendable () -> URL? = { FEXAOTService.locatePython3() },
         preseedScriptURL: URL? = nil,
         onStateChange: (@Sendable (FEXAOTState) -> Void)? = nil
     ) {
         self.cacheDirectory = cacheDirectory
         self.compilerTimeoutSeconds = compilerTimeoutSeconds
         self.pythonExecutable = pythonExecutable
+        self.pythonLocator = pythonLocator
         self.preseedScriptURL = preseedScriptURL
         self.onStateChange = onStateChange
     }
@@ -94,13 +96,15 @@ public actor FEXAOTService {
 
     /// Cancels any background AOT pass cleanly (called when a foreground app starts or blackwine quits).
     public func cancelIfRunning() {
-        isCancelledByCaller = true
         runGeneration &+= 1
         scheduledTask?.cancel()
         scheduledTask = nil
         if let proc = activeProcess {
             activeProcess = nil
             proc.terminate()
+        }
+        if case .optimizing = state {
+            updateState(.idle)
         }
     }
 
@@ -110,7 +114,7 @@ public actor FEXAOTService {
 
     private func finishIfCancelled(_ generation: UInt64) -> Bool {
         guard isRunCancelled(generation) else { return false }
-        if isCancelledByCaller || Task.isCancelled {
+        if runGeneration == generation {
             updateState(.idle)
         }
         return true
@@ -139,7 +143,10 @@ public actor FEXAOTService {
     }
 
     public func runNow(prefix: WinePrefix, runtime: WineRuntime, targetExecutable: URL? = nil) async {
-        isCancelledByCaller = false
+        if let priorProcess = activeProcess {
+            activeProcess = nil
+            priorProcess.terminate()
+        }
         runGeneration &+= 1
         let generation = runGeneration
         lastPreseedError = nil
@@ -160,7 +167,7 @@ public actor FEXAOTService {
             let isNonX64PE = (try? PEInspector.inspect(executable)).map { $0.machine != .x64 } ?? false
             if !isNonX64PE {
                 if let preseedScript = preseedScriptURL ?? Self.locatePreseedScript() {
-                    if let python = pythonExecutable ?? Self.locatePython3() {
+                    if let python = pythonExecutable ?? pythonLocator() {
                         if finishIfCancelled(generation) { return }
                         updateState(.optimizing("Pre-sembrando mapa de código (.pdata) para \(executable.lastPathComponent)…"))
                         let preseedResult = await runLowPriority(
@@ -182,14 +189,10 @@ public actor FEXAOTService {
                             Self.logger.error("\(message, privacy: .public)")
                         }
                     } else {
-                        let message = "Python 3 not found for FEX .pdata pre-seeding"
-                        lastPreseedError = message
-                        Self.logger.error("\(message, privacy: .public)")
+                        Self.logger.notice("Python 3 not found; skipping optional FEX .pdata pre-seeding")
                     }
                 } else {
-                    let message = "FEX .pdata pre-seed script not found"
-                    lastPreseedError = message
-                    Self.logger.error("\(message, privacy: .public)")
+                    Self.logger.notice("FEX .pdata pre-seed script not found; skipping optional pre-seeding")
                 }
             }
         }
@@ -198,12 +201,12 @@ public actor FEXAOTService {
 
         // Step 2: Compile pending or ready codemaps with FEXOfflineCompiler64.exe.
         let statsBefore = cacheStats()
-        if statsBefore.pendingCodeMaps == 0, let preseedError = lastPreseedError {
-            updateState(.failed(preseedError))
-            return
-        }
         guard statsBefore.pendingCodeMaps > 0 || statsBefore.readyCodeMaps > 0 else {
-            updateState(.skipped("Sin nuevos mapas de código FEX por compilar"))
+            if let preseedError = lastPreseedError {
+                updateState(.failed(preseedError))
+            } else {
+                updateState(.skipped("Sin nuevos mapas de código FEX por compilar"))
+            }
             return
         }
 

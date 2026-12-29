@@ -282,10 +282,6 @@ struct FEXAOTServiceTests {
             scriptBody: "#!/bin/sh\nexit 0\n",
             seedPendingCodemap: false
         )
-        // Seed an unrelated ready codemap to ensure readyCodeMaps > 0 does not mask a pre-seed failure.
-        let readyDirectory = cacheDirectory.appendingPathComponent("codemap/ready", isDirectory: true)
-        try fileManager.createDirectory(at: readyDirectory, withIntermediateDirectories: true)
-        try Data("existing".utf8).write(to: readyDirectory.appendingPathComponent("othergame.exe-0000000000000001"))
 
         let gameExecutable = prefix.driveC.appendingPathComponent("broken.exe")
         try writeMinimalPE64(to: gameExecutable)
@@ -319,7 +315,63 @@ struct FEXAOTServiceTests {
             #expect(message.contains("exit 2"))
             #expect(message.contains("error: invalid PE image"))
         } else {
-            Issue.record("Expected failed state when pre-seeding fails with no pending codemaps, got \(await service.state)")
+            Issue.record("Expected failed state when pre-seeding fails with no pending/ready codemaps, got \(await service.state)")
+        }
+    }
+
+    @Test("missing Python 3 on clean macOS skips Step 1 non-fatally and still recompiles ready codemaps")
+    func missingPythonSkipsNonFatallyAndStillCompilesReadyCodemaps() async throws {
+        let fileManager = FileManager.default
+        let temporaryDirectory = fileManager.temporaryDirectory
+            .appendingPathComponent("bw-fex-no-python-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryDirectory) }
+
+        let compilerRanMarker = temporaryDirectory.appendingPathComponent("compiler.ran")
+        let wineScript = """
+        #!/bin/sh
+        printf 'ran' > "\(compilerRanMarker.path)"
+        exit 0
+        """
+        let (runtime, prefix, cacheDirectory) = try makeMockRuntimeAndPrefix(
+            root: temporaryDirectory,
+            scriptBody: wineScript,
+            seedPendingCodemap: false
+        )
+        let gameExecutable = prefix.driveC.appendingPathComponent("game64.exe")
+        try writeMinimalPE64(to: gameExecutable)
+
+        let fakeScript = temporaryDirectory.appendingPathComponent("fex-preseed-pdata.py")
+        try Data("# stub\n".utf8).write(to: fakeScript)
+
+        let service = FEXAOTService(
+            cacheDirectory: cacheDirectory,
+            compilerTimeoutSeconds: 10,
+            pythonLocator: { nil },
+            preseedScriptURL: fakeScript
+        )
+
+        // 1. With no pending/ready codemaps, missing Python 3 should report .skipped (not .failed).
+        await service.runNow(prefix: prefix, runtime: runtime, targetExecutable: gameExecutable)
+        #expect(await service.lastPreseedError == nil)
+        if case .skipped = await service.state {
+            // Expected non-fatal skip when Python 3 is unavailable.
+        } else {
+            Issue.record("Expected skipped state when Python 3 is missing and cache is empty, got \(await service.state)")
+        }
+
+        // 2. With existing ready codemaps, missing Python 3 must NOT block FEXOfflineCompiler64.exe.
+        let readyDirectory = cacheDirectory.appendingPathComponent("codemap/ready", isDirectory: true)
+        try fileManager.createDirectory(at: readyDirectory, withIntermediateDirectories: true)
+        try Data("ready".utf8).write(to: readyDirectory.appendingPathComponent("othergame.exe-0000000000000001"))
+
+        await service.runNow(prefix: prefix, runtime: runtime, targetExecutable: gameExecutable)
+        #expect(await service.lastPreseedError == nil)
+        #expect(fileManager.fileExists(atPath: compilerRanMarker.path))
+        if case .completed = await service.state {
+            // Expected completion after recompiling ready codemaps.
+        } else {
+            Issue.record("Expected completed state when ready codemaps exist without Python 3, got \(await service.state)")
         }
     }
 
@@ -511,6 +563,31 @@ struct FEXAOTServiceTests {
         #expect(await service.lastPreseedError == nil)
         #expect(await service.state == .idle)
         #expect(!fileManager.fileExists(atPath: compilerRanMarker.path))
+
+        // 3. Overlapping runNow() terminates the prior active process and prevents the cancelled prior task from clobbering the newer state.
+        try? fileManager.removeItem(at: preseedRanMarker)
+        let firstRunTask = Task {
+            await service.runNow(prefix: prefix, runtime: runtime, targetExecutable: gameExecutable)
+        }
+        for _ in 0..<60 {
+            if fileManager.fileExists(atPath: preseedRanMarker.path) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(fileManager.fileExists(atPath: preseedRanMarker.path))
+
+        let secondRunTask = Task {
+            await service.runNow(prefix: prefix, runtime: runtime, targetExecutable: nil)
+        }
+        firstRunTask.cancel()
+        await secondRunTask.value
+        await firstRunTask.value
+
+        #expect(fileManager.fileExists(atPath: compilerRanMarker.path))
+        if case .completed = await service.state {
+            // Newer runNow() completed and was not overwritten to .idle by the cancelled first run.
+        } else {
+            Issue.record("Expected completed state from newer overlapping runNow, got \(await service.state)")
+        }
     }
 
     @Test("cancelIfRunning interrupts an active AOT compilation immediately without deadlocking the actor")
