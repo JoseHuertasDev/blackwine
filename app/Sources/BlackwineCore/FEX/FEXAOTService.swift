@@ -58,7 +58,7 @@ public actor FEXAOTService {
     private var activeProcess: ProcessBox?
     private var runGeneration: UInt64 = 0
     private let pythonExecutable: URL?
-    private let pythonLocator: @Sendable () -> URL?
+    private let pythonSearchCandidates: [URL]
     private let preseedScriptURL: URL?
     private let onStateChange: (@Sendable (FEXAOTState) -> Void)?
 
@@ -66,14 +66,14 @@ public actor FEXAOTService {
         cacheDirectory: URL = FEXAOTService.defaultCacheDirectory,
         compilerTimeoutSeconds: Double = 120.0,
         pythonExecutable: URL? = nil,
-        pythonLocator: @escaping @Sendable () -> URL? = { FEXAOTService.locatePython3() },
+        pythonSearchCandidates: [URL] = FEXAOTService.defaultPython3Candidates,
         preseedScriptURL: URL? = nil,
         onStateChange: (@Sendable (FEXAOTState) -> Void)? = nil
     ) {
         self.cacheDirectory = cacheDirectory
         self.compilerTimeoutSeconds = compilerTimeoutSeconds
         self.pythonExecutable = pythonExecutable
-        self.pythonLocator = pythonLocator
+        self.pythonSearchCandidates = pythonSearchCandidates
         self.preseedScriptURL = preseedScriptURL
         self.onStateChange = onStateChange
     }
@@ -167,7 +167,7 @@ public actor FEXAOTService {
             let isNonX64PE = (try? PEInspector.inspect(executable)).map { $0.machine != .x64 } ?? false
             if !isNonX64PE {
                 if let preseedScript = preseedScriptURL ?? Self.locatePreseedScript() {
-                    if let python = pythonExecutable ?? pythonLocator() {
+                    if let python = pythonExecutable ?? Self.locatePython3(candidates: pythonSearchCandidates) {
                         if finishIfCancelled(generation) { return }
                         updateState(.optimizing("Pre-sembrando mapa de código (.pdata) para \(executable.lastPathComponent)…"))
                         let preseedResult = await runLowPriority(
@@ -317,14 +317,16 @@ public actor FEXAOTService {
     }
 
     // Deliberately excludes `/usr/bin/python3`, which on clean macOS is an `xcrun` shim that pops up a CLT install dialog.
+    public static let defaultPython3Candidates: [URL] = [
+        URL(fileURLWithPath: "/opt/homebrew/bin/python3"),
+        URL(fileURLWithPath: "/usr/local/bin/python3"),
+        URL(fileURLWithPath: "/Library/Frameworks/Python.framework/Versions/Current/bin/python3"),
+        URL(fileURLWithPath: "/Library/Developer/CommandLineTools/usr/bin/python3"),
+        URL(fileURLWithPath: "/Applications/Xcode.app/Contents/Developer/usr/bin/python3"),
+    ]
+
     public static func locatePython3(
-        candidates: [URL] = [
-            URL(fileURLWithPath: "/opt/homebrew/bin/python3"),
-            URL(fileURLWithPath: "/usr/local/bin/python3"),
-            URL(fileURLWithPath: "/Library/Frameworks/Python.framework/Versions/Current/bin/python3"),
-            URL(fileURLWithPath: "/Library/Developer/CommandLineTools/usr/bin/python3"),
-            URL(fileURLWithPath: "/Applications/Xcode.app/Contents/Developer/usr/bin/python3"),
-        ]
+        candidates: [URL] = FEXAOTService.defaultPython3Candidates
     ) -> URL? {
         let fileManager = FileManager.default
         return candidates.first { fileManager.isExecutableFile(atPath: $0.path) }

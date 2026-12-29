@@ -347,7 +347,7 @@ struct FEXAOTServiceTests {
         let service = FEXAOTService(
             cacheDirectory: cacheDirectory,
             compilerTimeoutSeconds: 10,
-            pythonLocator: { nil },
+            pythonSearchCandidates: [],
             preseedScriptURL: fakeScript
         )
 
