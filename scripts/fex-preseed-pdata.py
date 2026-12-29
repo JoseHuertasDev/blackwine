@@ -222,6 +222,8 @@ def parse_pe64_entries(path: Path) -> tuple[int, list[int]]:
         raise ValueError(f"{path}: expected AMD64 PE (0x8664), got {machine:#x}")
 
     opt = pe + 24
+    if opt_size < 112 or opt + opt_size > len(data):
+        raise ValueError(f"{path}: truncated PE32+ optional header")
     magic = struct.unpack_from("<H", data, opt)[0]
     if magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC:
         raise ValueError(f"{path}: not PE32+ (magic {magic:#x})")
@@ -229,8 +231,11 @@ def parse_pe64_entries(path: Path) -> tuple[int, list[int]]:
     entry_rva = struct.unpack_from("<I", data, opt + 16)[0]
     size_of_image = struct.unpack_from("<I", data, opt + 56)[0]
     num_dirs = struct.unpack_from("<I", data, opt + 108)[0]
+    effective_dirs = min(num_dirs, (opt_size - 112) // 8)
 
     sec_off = opt + opt_size
+    if sec_off + num_sections * 40 > len(data):
+        raise ValueError(f"{path}: truncated PE section table")
     sections: list[tuple[int, int, int, int, bool]] = []
     exec_ranges: list[tuple[int, int]] = []
     is_packed = False
@@ -262,7 +267,7 @@ def parse_pe64_entries(path: Path) -> tuple[int, list[int]]:
         rvas.add(entry_rva)
 
     # .pdata (IMAGE_DIRECTORY_ENTRY_EXCEPTION = index 3)
-    if num_dirs > 3:
+    if effective_dirs > 3:
         exc_rva, exc_size = struct.unpack_from("<II", data, opt + 112 + 3 * 8)
         exc_off = rva_to_off(exc_rva) if exc_rva and exc_size else None
         if exc_off is not None:
@@ -272,7 +277,7 @@ def parse_pe64_entries(path: Path) -> tuple[int, list[int]]:
                     rvas.add(begin_rva)
 
     # Export table (IMAGE_DIRECTORY_ENTRY_EXPORT = index 0)
-    if num_dirs > 0:
+    if effective_dirs > 0:
         exp_rva, exp_size = struct.unpack_from("<II", data, opt + 112)
         exp_off = rva_to_off(exp_rva) if exp_rva and exp_size else None
         if exp_off is not None and exp_off + 40 <= len(data):
@@ -318,15 +323,45 @@ def main() -> int:
     try:
         exe_id, exe_rvas = parse_pe64_entries(args.exe)
         exe_win = to_wine_path(args.exe, args.prefix)
-        dep_infos = []
-        for dep in args.deps:
-            dep_id, dep_rvas = parse_pe64_entries(dep)
-            dep_infos.append((dep_id, to_wine_path(dep, args.prefix), dep_rvas))
-    except (ValueError, OSError) as error:
+    except (ValueError, OSError, struct.error) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 
-    out = args.cache_dir / "codemap" / "new" / f"{args.exe.name.lower()}-{exe_id:016x}.preseed.bin"
+    # FEXOfflineCompiler::TryMapImage opens paths with CreateFileA (CP_ACP), which cannot decode UTF-8.
+    if not exe_win.isascii():
+        print(f"Skipping pre-seed for {args.exe.name}: non-ASCII path unsupported by FEXOfflineCompiler")
+        return 0
+
+    # FEXOfflineCompiler dereferences minmax_element(BlockList) without checking empty(), so never emit 0-block maps.
+    if not exe_rvas:
+        print(f"Skipping pre-seed for {args.exe.name}: no executable RVAs found")
+        return 0
+
+    base_name = f"{args.exe.name.lower()}-{exe_id:016x}"
+    ready_codemap = args.cache_dir / "codemap" / "ready" / base_name
+    new_codemap_dir = args.cache_dir / "codemap" / "new"
+    # FEXOfflineCompiler overwrites executable Dependencies instead of merging them; only pre-seed cold starts.
+    has_pending_codemap = new_codemap_dir.is_dir() and any(
+        entry.name.startswith(f"{base_name}.") and entry.name.endswith(".bin")
+        for entry in new_codemap_dir.iterdir()
+    )
+    if ready_codemap.exists() or has_pending_codemap:
+        print(f"Skipping pre-seed for {base_name}: existing codemap already present")
+        return 0
+
+    dep_infos = []
+    try:
+        for dep in args.deps:
+            dep_id, dep_rvas = parse_pe64_entries(dep)
+            dep_win = to_wine_path(dep, args.prefix)
+            if not dep_rvas or not dep_win.isascii():
+                continue
+            dep_infos.append((dep_id, dep_win, dep_rvas))
+    except (ValueError, OSError, struct.error) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+    out = new_codemap_dir / f"{base_name}.preseed.bin"
     write_codemap(out, (exe_id, exe_win, exe_rvas), dep_infos)
     total = len(exe_rvas) + sum(len(d[2]) for d in dep_infos)
     print(f"Pre-seeded {out} ({1 + len(dep_infos)} PEs, {total} entry RVAs)")

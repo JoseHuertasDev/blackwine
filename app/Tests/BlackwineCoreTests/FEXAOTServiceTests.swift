@@ -282,6 +282,10 @@ struct FEXAOTServiceTests {
             scriptBody: "#!/bin/sh\nexit 0\n",
             seedPendingCodemap: false
         )
+        // Seed an unrelated ready codemap to ensure readyCodeMaps > 0 does not mask a pre-seed failure.
+        let readyDirectory = cacheDirectory.appendingPathComponent("codemap/ready", isDirectory: true)
+        try fileManager.createDirectory(at: readyDirectory, withIntermediateDirectories: true)
+        try Data("existing".utf8).write(to: readyDirectory.appendingPathComponent("othergame.exe-0000000000000001"))
 
         let gameExecutable = prefix.driveC.appendingPathComponent("broken.exe")
         try writeMinimalPE64(to: gameExecutable)
@@ -342,6 +346,7 @@ struct FEXAOTServiceTests {
             )
         )
         let python3 = try #require(FEXAOTService.locatePython3())
+        #expect(python3.path != "/usr/bin/python3")
 
         let (runtime, prefix, cacheDirectory) = try makeMockRuntimeAndPrefix(
             root: temporaryDirectory,
@@ -385,6 +390,127 @@ struct FEXAOTServiceTests {
         } else {
             Issue.record("Expected completed state after real PE64 pre-seed, got \(await service.state)")
         }
+
+        // Moving the preseed into codemap/ready (simulating a compiled game with DLL deps) must prevent re-preseeding.
+        let readyCodemapDirectory = cacheDirectory.appendingPathComponent("codemap/ready", isDirectory: true)
+        try fileManager.createDirectory(at: readyCodemapDirectory, withIntermediateDirectories: true)
+        let generatedName = try #require(preseedFiles.first?.lastPathComponent)
+        let readyName = generatedName.replacingOccurrences(of: ".preseed.bin", with: "")
+        let readyCodemap = readyCodemapDirectory.appendingPathComponent(readyName)
+        try fileManager.removeItem(at: preseedFiles[0])
+        try Data("ready-with-dll-deps".utf8).write(to: readyCodemap)
+
+        await service.runNow(prefix: prefix, runtime: runtime, targetExecutable: x64Executable)
+        #expect(await service.lastPreseedError == nil)
+        let preseedFilesAfterReady = try fileManager.contentsOfDirectory(at: newCodemapDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix(".preseed.bin") }
+        #expect(preseedFilesAfterReady.isEmpty)
+        #expect((try? String(contentsOf: readyCodemap, encoding: .utf8)) == "ready-with-dll-deps")
+
+        // Pending runtime codemap in codemap/new must also prevent .preseed.bin from overwriting its DLL deps.
+        try fileManager.removeItem(at: readyCodemap)
+        let runtimeCodemap = newCodemapDirectory.appendingPathComponent("\(readyName).12345.bin")
+        try Data("runtime-with-dll-deps".utf8).write(to: runtimeCodemap)
+
+        await service.runNow(prefix: prefix, runtime: runtime, targetExecutable: x64Executable)
+        #expect(await service.lastPreseedError == nil)
+        let preseedFilesAfterPending = try fileManager.contentsOfDirectory(at: newCodemapDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix(".preseed.bin") }
+        #expect(preseedFilesAfterPending.isEmpty)
+
+        // Packed PE (0 RVAs) and non-ASCII path must skip cleanly without writing an empty .preseed.bin.
+        try fileManager.removeItem(at: runtimeCodemap)
+        let nonAsciiExecutable = prefix.driveC.appendingPathComponent("juegos-ñ/demo64.exe")
+        try fileManager.createDirectory(at: nonAsciiExecutable.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeMinimalPE64(to: nonAsciiExecutable, machine: 0x8664)
+        await service.runNow(prefix: prefix, runtime: runtime, targetExecutable: nonAsciiExecutable)
+        #expect(await service.lastPreseedError == nil)
+        let preseedAfterNonAscii = try fileManager.contentsOfDirectory(at: newCodemapDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix(".preseed.bin") }
+        #expect(preseedAfterNonAscii.isEmpty)
+
+        let packedExecutable = prefix.driveC.appendingPathComponent("packed64.exe")
+        try writeMinimalPE64(to: packedExecutable, machine: 0x8664)
+        var packedData = try Data(contentsOf: packedExecutable)
+        // Zero out .text rawSize (section 0 at 0x80 + 24 + 0xF0 + 16 = 0x198) to simulate a packed PE with 0 RVAs.
+        for offset in 0x198..<0x19C { packedData[offset] = 0 }
+        try packedData.write(to: packedExecutable)
+        await service.runNow(prefix: prefix, runtime: runtime, targetExecutable: packedExecutable)
+        #expect(await service.lastPreseedError == nil)
+        let preseedAfterPacked = try fileManager.contentsOfDirectory(at: newCodemapDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix(".preseed.bin") }
+        #expect(preseedAfterPacked.isEmpty)
+    }
+
+    @Test("runNow skips pre-seeding when offline compiler is missing and direct runNow cancels before Step 2")
+    func missingCompilerSkipsPreseedAndDirectCancelStopsBeforeCompiler() async throws {
+        let fileManager = FileManager.default
+        let temporaryDirectory = fileManager.temporaryDirectory
+            .appendingPathComponent("bw-fex-order-cancel-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryDirectory) }
+
+        let preseedRanMarker = temporaryDirectory.appendingPathComponent("preseed.ran")
+        let compilerRanMarker = temporaryDirectory.appendingPathComponent("compiler.ran")
+        let fakeScript = temporaryDirectory.appendingPathComponent("fex-preseed-pdata.py")
+        try Data("# stub\n".utf8).write(to: fakeScript)
+
+        let fakePython = temporaryDirectory.appendingPathComponent("slow-python3.sh")
+        let fakePythonBody = """
+        #!/bin/sh
+        printf 'ran' > "\(preseedRanMarker.path)"
+        exec /bin/sleep 30
+        """
+        try fakePythonBody.write(to: fakePython, atomically: true, encoding: .utf8)
+        try fileManager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fakePython.path)
+
+        let wineBody = """
+        #!/bin/sh
+        printf 'ran' > "\(compilerRanMarker.path)"
+        exit 0
+        """
+        let (runtime, prefix, cacheDirectory) = try makeMockRuntimeAndPrefix(
+            root: temporaryDirectory,
+            scriptBody: wineBody,
+            seedPendingCodemap: true
+        )
+        let gameExecutable = prefix.driveC.appendingPathComponent("game64.exe")
+        try writeMinimalPE64(to: gameExecutable, machine: 0x8664)
+
+        // 1. Missing offline compiler must skip immediately without invoking Python.
+        let compilerPath = runtime.aarch64WindowsDir.appendingPathComponent("FEXOfflineCompiler64.exe")
+        try fileManager.removeItem(at: compilerPath)
+        let service = FEXAOTService(
+            cacheDirectory: cacheDirectory,
+            compilerTimeoutSeconds: 10,
+            pythonExecutable: fakePython,
+            preseedScriptURL: fakeScript
+        )
+        await service.runNow(prefix: prefix, runtime: runtime, targetExecutable: gameExecutable)
+        #expect(!fileManager.fileExists(atPath: preseedRanMarker.path))
+        if case .skipped = await service.state {
+            // Expected skip when FEXOfflineCompiler64.exe is absent.
+        } else {
+            Issue.record("Expected skipped state when offline compiler is missing, got \(await service.state)")
+        }
+
+        // 2. Cancelling a direct runNow() during Step 1 must not log exit 15 or start Step 2.
+        try Data("stub".utf8).write(to: compilerPath)
+        let directRunTask = Task {
+            await service.runNow(prefix: prefix, runtime: runtime, targetExecutable: gameExecutable)
+        }
+        for _ in 0..<60 {
+            if fileManager.fileExists(atPath: preseedRanMarker.path) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(fileManager.fileExists(atPath: preseedRanMarker.path))
+
+        await service.cancelIfRunning()
+        await directRunTask.value
+
+        #expect(await service.lastPreseedError == nil)
+        #expect(await service.state == .idle)
+        #expect(!fileManager.fileExists(atPath: compilerRanMarker.path))
     }
 
     @Test("cancelIfRunning interrupts an active AOT compilation immediately without deadlocking the actor")
