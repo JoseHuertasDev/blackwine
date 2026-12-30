@@ -112,11 +112,16 @@ private final class SessionMonitor: @unchecked Sendable {
         task?.cancel()
     }
 
-    func appendLog(_ text: String) {
+    func appendLogs(_ texts: [String]) {
+        guard !texts.isEmpty else { return }
         lock.withLock {
-            logs.append(text)
-            if logs.count > 400 {
-                logs.removeFirst(logs.count - 400)
+            if texts.count >= 400 {
+                logs = Array(texts.suffix(400))
+            } else {
+                logs.append(contentsOf: texts)
+                if logs.count > 400 {
+                    logs.removeFirst(logs.count - 400)
+                }
             }
         }
     }
@@ -1629,25 +1634,27 @@ final class AppModel: ObservableObject {
                 let prefixPath = prefix.path.path
                 let sampler = Task.detached(priority: .utility) {
                     while !Task.isCancelled {
-                        let procs = PrefixProcessInspector.processes(inPrefix: prefixPath)
-                        let ram = PrefixResourceSampler.currentResidentBytes(inPrefix: prefixPath)
+                        let processes = PrefixProcessInspector.processes(inPrefix: prefixPath)
+                        let residentBytes = PrefixResourceSampler.currentResidentBytes(for: processes)
                         let info = ProcessInfo.processInfo
                         let onBattery = MacConditions.isRunningOnBattery()
                         monitor.recordSample(
-                            ramBytes: ram,
+                            ramBytes: residentBytes,
                             thermal: info.thermalState,
                             lowPower: info.isLowPowerModeEnabled,
                             onBattery: onBattery
                         )
-                        let interactive = procs.filter { !PrefixProcessInspector.isBackgroundService($0) }.map(\.programName)
+                        let interactive = processes
+                            .filter { !PrefixProcessInspector.isBackgroundService($0) }
+                            .map(\.programName)
                         sessionStore.appendSample(
                             SessionSample(
                                 elapsedSec: max(0, Date().timeIntervalSince(sessionStartedAt)),
-                                residentBytes: ram,
+                                residentBytes: residentBytes,
                                 thermalState: SessionTelemetryPayload.thermalStateName(info.thermalState),
                                 lowPowerMode: info.isLowPowerModeEnabled,
                                 onBattery: onBattery,
-                                processCount: procs.count,
+                                processCount: processes.count,
                                 interactiveProcesses: interactive
                             ),
                             to: sessionID
@@ -1658,22 +1665,28 @@ final class AppModel: ObservableObject {
                 monitor.attachSampler(sampler)
 
                 let managedHost = cmd.environment["BLACKWINE_HOST_MANAGED"] == "1"
+                let logBatcher = LogLineBatcher(
+                    flushInterval: 0.2,
+                    maxBufferedLines: 400,
+                    deliveryQueue: .main
+                ) { [weak self] batch in
+                    MainActor.assumeIsolated {
+                        self?.appendLogLines(batch, for: app.id)
+                    }
+                }
                 _ = try tracker.launch(
                     id: app.id,
                     name: app.name,
                     command: cmd,
                     logFile: sessionLogURL,
-                    onLine: { [weak self] line in
-                        monitor.appendLog(line.text)
-                        Task { @MainActor [weak self] in
-                            guard let self else { return }
-                            var list = self.logsByApp[app.id, default: []]
-                            list.append(line)
-                            if list.count > 400 { list.removeFirst(list.count - 400) }
-                            self.logsByApp[app.id] = list
-                        }
+                    onLines: { lines in
+                        monitor.appendLogs(lines.map(\.text))
+                        logBatcher.append(contentsOf: lines)
                     },
                     onSessionState: { [weak self] newState, requestedStop in
+                        if !newState.isRunning {
+                            logBatcher.finish()
+                        }
                         if case .running(let pid) = newState, pid > 0 {
                             sessionStore.updatePID(pid, for: sessionID)
                         }
@@ -1805,6 +1818,20 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+    }
+
+    private func appendLogLines(_ batch: [LogLine], for appID: UUID) {
+        guard !batch.isEmpty else { return }
+        var list = logsByApp[appID, default: []]
+        if batch.count >= 400 {
+            list = Array(batch.suffix(400))
+        } else {
+            list.append(contentsOf: batch)
+            if list.count > 400 {
+                list.removeFirst(list.count - 400)
+            }
+        }
+        logsByApp[appID] = list
     }
 
     func stop(_ app: WindowsApp) {

@@ -752,18 +752,20 @@ enum ExecCommands {
         let prefixPath = spec.prefixPath
         let sampler = Task.detached(priority: .utility) {
             while !Task.isCancelled {
-                let procs = PrefixProcessInspector.processes(inPrefix: prefixPath)
-                let ram = PrefixResourceSampler.currentResidentBytes(inPrefix: prefixPath)
+                let processes = PrefixProcessInspector.processes(inPrefix: prefixPath)
+                let residentBytes = PrefixResourceSampler.currentResidentBytes(for: processes)
                 let info = ProcessInfo.processInfo
                 ctx.sessionStore.appendSample(
                     SessionSample(
                         elapsedSec: max(0, Date().timeIntervalSince(startedAt)),
-                        residentBytes: ram,
+                        residentBytes: residentBytes,
                         thermalState: SessionTelemetryPayload.thermalStateName(info.thermalState),
                         lowPowerMode: info.isLowPowerModeEnabled,
                         onBattery: MacConditions.isRunningOnBattery(),
-                        processCount: procs.count,
-                        interactiveProcesses: procs.filter { !PrefixProcessInspector.isBackgroundService($0) }.map(\.programName)
+                        processCount: processes.count,
+                        interactiveProcesses: processes
+                            .filter { !PrefixProcessInspector.isBackgroundService($0) }
+                            .map(\.programName)
                     ),
                     to: sessionID
                 )
@@ -956,18 +958,20 @@ enum ExecCommands {
         let prefixPath = prefix.path.path
         let sampler = Task.detached(priority: .utility) {
             while !Task.isCancelled {
-                let procs = PrefixProcessInspector.processes(inPrefix: prefixPath)
-                let ram = PrefixResourceSampler.currentResidentBytes(inPrefix: prefixPath)
+                let processes = PrefixProcessInspector.processes(inPrefix: prefixPath)
+                let residentBytes = PrefixResourceSampler.currentResidentBytes(for: processes)
                 let info = ProcessInfo.processInfo
                 ctx.sessionStore.appendSample(
                     SessionSample(
                         elapsedSec: max(0, Date().timeIntervalSince(startedAt)),
-                        residentBytes: ram,
+                        residentBytes: residentBytes,
                         thermalState: SessionTelemetryPayload.thermalStateName(info.thermalState),
                         lowPowerMode: info.isLowPowerModeEnabled,
                         onBattery: MacConditions.isRunningOnBattery(),
-                        processCount: procs.count,
-                        interactiveProcesses: procs.filter { !PrefixProcessInspector.isBackgroundService($0) }.map(\.programName)
+                        processCount: processes.count,
+                        interactiveProcesses: processes
+                            .filter { !PrefixProcessInspector.isBackgroundService($0) }
+                            .map(\.programName)
                     ),
                     to: sessionID
                 )

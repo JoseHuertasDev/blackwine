@@ -49,6 +49,10 @@ public final class LaunchSession: @unchecked Sendable {
         get { lock.withLock { _onLine } }
         set { lock.withLock { _onLine = newValue } }
     }
+    public var onLines: (@Sendable ([LogLine]) -> Void)? {
+        get { lock.withLock { _onLines } }
+        set { lock.withLock { _onLines = newValue } }
+    }
     public var onStateChange: (@Sendable (LaunchState) -> Void)? {
         get { lock.withLock { _onStateChange } }
         set { lock.withLock { _onStateChange = newValue } }
@@ -56,6 +60,7 @@ public final class LaunchSession: @unchecked Sendable {
 
     private let lock = NSLock()
     private var _onLine: (@Sendable (LogLine) -> Void)?
+    private var _onLines: (@Sendable ([LogLine]) -> Void)?
     private var _onStateChange: (@Sendable (LaunchState) -> Void)?
     private var _lines: [LogLine] = []
     private var _state: LaunchState = .idle
@@ -86,6 +91,7 @@ public final class LaunchSession: @unchecked Sendable {
     private let logWriters = DispatchGroup()
     private let maxLines = 10_000
     private let started = Date()
+    private let homeDirectoryPath = FileManager.default.homeDirectoryForCurrentUser.path
 
     public init(command: LaunchCommand, logFile: URL? = nil) {
         self.command = command
@@ -263,7 +269,7 @@ public final class LaunchSession: @unchecked Sendable {
             partial[stream] = parts.removeLast()
             return parts
         }
-        for line in linesToAppend { append(stream, line) }
+        appendBatch(stream, linesToAppend)
     }
 
     private func startChildProcessWatchdog(prefixPath: String, finalState: LaunchState) {
@@ -304,20 +310,61 @@ public final class LaunchSession: @unchecked Sendable {
     }
 
     private func append(_ stream: LogLine.Stream, _ raw: String) {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let text = raw
-            .trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
-            .replacingOccurrences(of: home, with: "~")
-        let line: LogLine = lock.withLock {
-            let item = LogLine(id: nextID, date: Date(), stream: stream, text: text)
-            nextID += 1
-            _lines.append(item)
-            if _lines.count > maxLines { _lines.removeFirst(_lines.count - maxLines) }
-            return item
+        appendBatch(stream, [raw])
+    }
+
+    private func appendBatch(_ stream: LogLine.Stream, _ rawLines: [String]) {
+        guard !rawLines.isEmpty else { return }
+        let timestamp = Date()
+        let elapsed = timestamp.timeIntervalSince(started)
+        var cleaned: [String] = []
+        cleaned.reserveCapacity(rawLines.count)
+        for raw in rawLines {
+            cleaned.append(
+                raw
+                    .trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+                    .replacingOccurrences(of: homeDirectoryPath, with: "~")
+            )
         }
-        let stamp = String(format: "[%7.2fs] %@\n", line.date.timeIntervalSince(started), text)
-        logLock.withLock { try? logHandle?.write(contentsOf: Data(stamp.utf8)) }
-        onLine?(line)
+
+        let (items, lineCallback, batchCallback): (
+            [LogLine],
+            (@Sendable (LogLine) -> Void)?,
+            (@Sendable ([LogLine]) -> Void)?
+        ) = lock.withLock {
+            var created: [LogLine] = []
+            created.reserveCapacity(cleaned.count)
+            for text in cleaned {
+                let item = LogLine(id: nextID, date: timestamp, stream: stream, text: text)
+                nextID += 1
+                created.append(item)
+            }
+            _lines.append(contentsOf: created)
+            if _lines.count > maxLines { _lines.removeFirst(_lines.count - maxLines) }
+            return (created, _onLine, _onLines)
+        }
+
+        if logFile != nil {
+            let stampPrefix = String(format: "[%7.2fs] ", elapsed)
+            var formatted = ""
+            formatted.reserveCapacity(cleaned.reduce(0) { $0 + $1.utf8.count + stampPrefix.utf8.count + 1 })
+            for text in cleaned {
+                formatted += stampPrefix
+                formatted += text
+                formatted += "\n"
+            }
+            let data = Data(formatted.utf8)
+            logLock.withLock { try? logHandle?.write(contentsOf: data) }
+        }
+
+        if let batchCallback {
+            batchCallback(items)
+        }
+        if let lineCallback {
+            for item in items {
+                lineCallback(item)
+            }
+        }
     }
 
     private func closeLog() {
@@ -366,6 +413,7 @@ public final class ProcessTracker: @unchecked Sendable {
         command: LaunchCommand,
         logFile: URL? = nil,
         onLine: (@Sendable (LogLine) -> Void)? = nil,
+        onLines: (@Sendable ([LogLine]) -> Void)? = nil,
         onSessionState: (@Sendable (LaunchState, Bool) -> Void)? = nil,
         onStateChange: (@Sendable (LaunchState) -> Void)? = nil
     ) throws -> LaunchSession {
@@ -378,6 +426,7 @@ public final class ProcessTracker: @unchecked Sendable {
         let logURL = logFile ?? logsDirectory.appendingPathComponent("\(PrefixManager.slug(name))-\(formatter.string(from: Date())).log")
         let session = LaunchSession(command: command, logFile: logURL)
         session.onLine = onLine
+        session.onLines = onLines
         session.onStateChange = { [weak session] state in
             onStateChange?(state)
             onSessionState?(state, session?.stopWasRequested == true)

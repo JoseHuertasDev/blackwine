@@ -8,11 +8,16 @@ private final class HostLogBuffer: @unchecked Sendable {
     private let lock = NSLock()
     private var lines: [String] = []
 
-    func append(_ text: String) {
+    func append(contentsOf texts: [String]) {
+        guard !texts.isEmpty else { return }
         lock.withLock {
-            lines.append(text)
-            if lines.count > 400 {
-                lines.removeFirst(lines.count - 400)
+            if texts.count >= 400 {
+                lines = Array(texts.suffix(400))
+            } else {
+                lines.append(contentsOf: texts)
+                if lines.count > 400 {
+                    lines.removeFirst(lines.count - 400)
+                }
             }
         }
     }
@@ -319,17 +324,28 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
 
             let logBuffer = HostLogBuffer()
             let session = LaunchSession(command: cmd, logFile: hostLogURL)
-            session.onLine = { line in
+            session.onLines = { lines in
                 if isManaged {
-                    let data = Data((line.text + "\n").utf8)
-                    switch line.stream {
-                    case .stdout:
-                        FileHandle.standardOutput.write(data)
-                    case .stderr, .blackwine:
-                        FileHandle.standardError.write(data)
+                    var stdoutText = ""
+                    var stderrText = ""
+                    for line in lines {
+                        switch line.stream {
+                        case .stdout:
+                            stdoutText += line.text
+                            stdoutText += "\n"
+                        case .stderr, .blackwine:
+                            stderrText += line.text
+                            stderrText += "\n"
+                        }
+                    }
+                    if !stdoutText.isEmpty {
+                        try? FileHandle.standardOutput.write(contentsOf: Data(stdoutText.utf8))
+                    }
+                    if !stderrText.isEmpty {
+                        try? FileHandle.standardError.write(contentsOf: Data(stderrText.utf8))
                     }
                 } else {
-                    logBuffer.append(line.text)
+                    logBuffer.append(contentsOf: lines.map(\.text))
                 }
             }
 
@@ -353,18 +369,20 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
                 let prefixPath = prefix.path.path
                 return Task.detached(priority: .utility) {
                     while !Task.isCancelled {
-                        let procs = PrefixProcessInspector.processes(inPrefix: prefixPath)
-                        let ram = PrefixResourceSampler.currentResidentBytes(inPrefix: prefixPath)
+                        let processes = PrefixProcessInspector.processes(inPrefix: prefixPath)
+                        let residentBytes = PrefixResourceSampler.currentResidentBytes(for: processes)
                         let info = ProcessInfo.processInfo
                         sessionStore.appendSample(
                             SessionSample(
                                 elapsedSec: max(0, Date().timeIntervalSince(startedAt)),
-                                residentBytes: ram,
+                                residentBytes: residentBytes,
                                 thermalState: SessionTelemetryPayload.thermalStateName(info.thermalState),
                                 lowPowerMode: info.isLowPowerModeEnabled,
                                 onBattery: MacConditions.isRunningOnBattery(),
-                                processCount: procs.count,
-                                interactiveProcesses: procs.filter { !PrefixProcessInspector.isBackgroundService($0) }.map(\.programName)
+                                processCount: processes.count,
+                                interactiveProcesses: processes
+                                    .filter { !PrefixProcessInspector.isBackgroundService($0) }
+                                    .map(\.programName)
                             ),
                             to: id
                         )
