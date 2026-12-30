@@ -47,6 +47,8 @@ struct LibraryView: View {
                             .tracking(BWTypography.displayTracking)
                             .foregroundStyle(.white)
                             .accessibilityAddTraits(.isHeader)
+                            .contentTransition(.opacity)
+                            .animation(BWMotion.hover(reduceMotion: reduceMotion), value: model.section)
                         let canSearch = !model.allVisibleApps.isEmpty || !model.searchQuery.isEmpty
                         if canSearch || model.section != .allApps {
                             HStack(spacing: 12) {
@@ -102,9 +104,14 @@ struct LibraryView: View {
             .frame(minWidth: 410, maxWidth: .infinity, maxHeight: .infinity)
 
             if let selected = model.selectedApp {
-                AppDetailView(app: selected).id(selected.id)
-                    .frame(minWidth: 280, idealWidth: 310, maxWidth: 370)
-                    .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                ZStack {
+                    AppDetailView(app: selected)
+                        .id(selected.id)
+                        .transition(.opacity)
+                }
+                .animation(BWMotion.hover(reduceMotion: reduceMotion), value: selected.id)
+                .frame(minWidth: 280, idealWidth: 310, maxWidth: 370)
+                .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
             }
         }
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: model.selectedAppID)
@@ -125,8 +132,11 @@ struct LibraryView: View {
                             isRunning: model.launchStates[app.id]?.isRunning == true,
                             onSelect: { model.selectedAppID = app.id },
                             onOpen: { model.openFromLibrary(app) })
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
                 }
             }
+            .animation(reduceMotion ? nil : BWMotion.uiSpring, value: model.section)
+            .animation(reduceMotion ? nil : BWMotion.hoverSpring, value: model.searchQuery)
         }
     }
 
@@ -389,7 +399,7 @@ private struct AppTile: View {
 
                 if !reduceTransparency {
                     RadialGradient(
-                        colors: [aura.primary.opacity(isHovered ? 0.36 : 0.24), .clear],
+                        colors: [aura.primary.opacity(isSelected ? 0.46 : (isHovered ? 0.36 : 0.24)), .clear],
                         center: .center,
                         startRadius: 12,
                         endRadius: 112
@@ -398,7 +408,8 @@ private struct AppTile: View {
 
                 AppIconThumbnail(pngPath: app.iconPNGPath, size: 92, name: app.name)
                     .shadow(color: .black.opacity(0.55), radius: 16, y: 7)
-                    .scaleEffect(reduceMotion ? 1.0 : (isHovered ? 1.05 : 1.0))
+                    .scaleEffect(reduceMotion ? 1.0 : (isHovered || isSelected ? 1.05 : 1.0))
+                    .offset(y: isSelected && !reduceMotion ? -3 : 0)
             }
             .frame(height: 136)
             .frame(maxWidth: .infinity)

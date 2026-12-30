@@ -166,96 +166,7 @@ struct SettingsView: View {
 
                 agentSettings.id(Destination.assistants)
 
-                // About BlackWine, Support, Guides & Updates
-                BWSurfaceCard {
-                    VStack(alignment: .leading, spacing: 16) {
-                        let primary = model.primarySupportPlatform
-                        let secondary = model.secondarySupportPlatform
-                        HStack(spacing: 12) {
-                            BWBrandMark(size: 32)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("BlackWine")
-                                    .font(BWTypography.headline)
-                                    .foregroundStyle(.white)
-                                Text(model.t(
-                                    en: "Version \(appVersionLabel) · Free & Open Source (GPL-3.0)",
-                                    es: "Versión \(appVersionLabel) · Software libre (GPL-3.0)"
-                                ))
-                                .font(BWTypography.caption)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                            }
-                            Spacer()
-                            Button {
-                                NSWorkspace.shared.open(primary.url)
-                            } label: {
-                                Label(
-                                    primary.primaryLabel(language: model.resolvedLanguage),
-                                    systemImage: primary.systemImage
-                                )
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .primary))
-
-                            Button {
-                                NSWorkspace.shared.open(secondary.url)
-                            } label: {
-                                Label(
-                                    secondary.shortLabel(language: model.resolvedLanguage),
-                                    systemImage: secondary.systemImage
-                                )
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
-                        }
-
-                        Divider().overlay(Color.white.opacity(0.08))
-
-                        HStack(spacing: 10) {
-                            Button(model.t(en: "Graphics Guide", es: "Guía gráfica")) {
-                                model.showGraphicsGuide = true
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
-
-                            Button(model.t(en: "Credits & Licenses", es: "Créditos y licencias")) {
-                                model.showOpenSourceNotices = true
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
-
-                            Button(model.t(en: "Terms & Diagnostics", es: "Términos y diagnóstico")) {
-                                model.showTermsSheet = true
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
-
-                            #if !STEAM_LAB
-                            Spacer()
-
-                            Button(model.isCheckingUpdates
-                                ? model.t(en: "Checking…", es: "Buscando…")
-                                : model.t(en: "Check for Updates", es: "Buscar actualizaciones")
-                            ) {
-                                model.checkForAppUpdates()
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
-                            .disabled(model.isCheckingUpdates)
-                            #endif
-                        }
-
-                        if let updateMsg = model.appUpdateStatusMessage {
-                            HStack(spacing: 10) {
-                                Text(updateMsg)
-                                    .font(BWTypography.caption)
-                                    .foregroundStyle(Color.white.opacity(0.75))
-                                if let release = model.availableAppUpdate {
-                                    Button(model.t(en: "Download", es: "Descargar")) {
-                                        NSWorkspace.shared.open(release.url)
-                                    }
-                                    .buttonStyle(BWPressButtonStyle(variant: .primary))
-                                }
-                            }
-                        }
-                    }
-                    .padding(20)
-                }
-                .id(Destination.about)
+                about.id(Destination.about)
 
                 // Technical & developer details: collapsed by default so normal users never see Wine/FEX/DXMT jargon.
                 BWSurfaceCard {
@@ -334,6 +245,93 @@ struct SettingsView: View {
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: showDeveloperDetails)
         .onAppear {
             model.refreshSystemChecks()
+        }
+    }
+
+    private var about: some View {
+        let primary = model.primarySupportPlatform
+        let secondary = model.secondarySupportPlatform
+        let buttonStyle = BWPressButtonStyle(variant: .secondary, fillsWidth: true, minHeight: 38)
+
+        return BWSurfaceCard {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    BWBrandMark(size: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("BlackWine")
+                            .font(BWTypography.headline)
+                            .foregroundStyle(.white)
+                        Text(model.t(
+                            en: "Version \(appVersionLabel) · Free & Open Source (GPL-3.0)",
+                            es: "Versión \(appVersionLabel) · Software libre (GPL-3.0)"
+                        ))
+                        .font(BWTypography.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    }
+                }
+
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        #if !STEAM_LAB
+                        Button {
+                            model.checkForAppUpdates()
+                        } label: {
+                            Label(
+                                model.isCheckingUpdates
+                                    ? model.t(en: "Checking…", es: "Buscando…")
+                                    : model.t(en: "Check for Updates", es: "Buscar actualizaciones"),
+                                systemImage: "arrow.triangle.2.circlepath"
+                            )
+                        }
+                        .disabled(model.isCheckingUpdates)
+                        #endif
+
+                        Button { model.showGraphicsGuide = true } label: {
+                            Label(model.t(en: "Graphics Guide", es: "Guía gráfica"), systemImage: "display")
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        Button { model.showOpenSourceNotices = true } label: {
+                            Label(model.t(en: "Credits & Licenses", es: "Créditos y licencias"), systemImage: "book")
+                        }
+                        Button { model.showTermsSheet = true } label: {
+                            Label(model.t(en: "Terms & Diagnostics", es: "Términos y diagnóstico"), systemImage: "doc.text")
+                        }
+                    }
+                }
+                .buttonStyle(buttonStyle)
+
+                if let updateMsg = model.appUpdateStatusMessage {
+                    HStack(spacing: 10) {
+                        Text(updateMsg)
+                            .font(BWTypography.caption)
+                            .foregroundStyle(Color.white.opacity(0.75))
+                        if let release = model.availableAppUpdate {
+                            Button(model.t(en: "Download", es: "Descargar")) {
+                                NSWorkspace.shared.open(release.url)
+                            }
+                            .buttonStyle(BWPressButtonStyle(variant: .primary))
+                        }
+                    }
+                }
+
+                Divider().overlay(Color.white.opacity(0.08))
+
+                HStack(spacing: 10) {
+                    Button { NSWorkspace.shared.open(primary.url) } label: {
+                        Label(primary.primaryLabel(language: model.resolvedLanguage), systemImage: primary.systemImage)
+                    }
+                    .buttonStyle(BWPressButtonStyle(variant: .primary, fillsWidth: true, minHeight: 38))
+
+                    Button { NSWorkspace.shared.open(secondary.url) } label: {
+                        Label(secondary.shortLabel(language: model.resolvedLanguage), systemImage: secondary.systemImage)
+                    }
+                    .buttonStyle(buttonStyle)
+                }
+            }
+            .padding(20)
         }
     }
 

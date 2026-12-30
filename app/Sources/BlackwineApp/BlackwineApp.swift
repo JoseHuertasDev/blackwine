@@ -374,6 +374,14 @@ struct BlackwineApp: App {
     }
 }
 
+private struct SelectedRowBounds: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -566,6 +574,26 @@ struct ContentView: View {
                     sidebarRow(.settings, badge: nil)
                 }
                 .padding(.horizontal, 10)
+                .backgroundPreferenceValue(SelectedRowBounds.self) { anchor in
+                    GeometryReader { proxy in
+                        if let anchor {
+                            let bounds = proxy[anchor]
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .fill(BWTheme.selectionGradient)
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .strokeBorder(
+                                            Color.white.opacity(contrast == .increased ? 0.28 : 0.14),
+                                            lineWidth: contrast == .increased ? 1.1 : 0.75
+                                        )
+                                }
+                                .frame(width: bounds.width, height: bounds.height)
+                                .position(x: bounds.midX, y: bounds.midY)
+                                .animation(reduceMotion ? nil : BWMotion.uiSpring, value: bounds.midY)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
             }
 
             calmStatusFooter
@@ -585,9 +613,7 @@ struct ContentView: View {
     private func sidebarRow(_ item: SidebarSection, badge: Int?, label: String? = nil) -> some View {
         let isSelected = model.section == item
         return Button {
-            withAnimation(BWMotion.ui(reduceMotion: reduceMotion)) {
-                model.section = item
-            }
+            model.section = item
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: item.systemImage)
@@ -608,16 +634,7 @@ struct ContentView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(BWTheme.selectionGradient)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .strokeBorder(Color.white.opacity(contrast == .increased ? 0.28 : 0.14), lineWidth: contrast == .increased ? 1.1 : 0.75)
-                        )
-                }
-            }
+            .anchorPreference(key: SelectedRowBounds.self, value: .bounds) { isSelected ? $0 : nil }
             .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(BWSidebarRowButtonStyle(isSelected: isSelected))
@@ -628,9 +645,7 @@ struct ContentView: View {
             Divider()
                 .overlay(Color.white.opacity(contrast == .increased ? 0.20 : 0.08))
             Button {
-                withAnimation(BWMotion.ui(reduceMotion: reduceMotion)) {
-                    model.section = .settings
-                }
+                model.section = .settings
             } label: {
                 HStack(spacing: 8) {
                     Circle()
