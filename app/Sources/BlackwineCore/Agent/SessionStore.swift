@@ -215,6 +215,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var durationSec: Double?
     public var status: SessionRecordStatus
     public var pid: Int32?
+    public var supervisorPID: Int32?
     public var exitCode: Int32?
     public var signal: Int32?
     public var stopRequested: Bool
@@ -341,6 +342,7 @@ public struct SessionStore: Sendable {
         command: LaunchCommand,
         logLevel: LogLevel,
         pid: Int32? = nil,
+        supervisorPID: Int32? = nil,
         existingLogURL: URL? = nil,
         startedAt: Date = Date()
     ) throws -> SessionRecord {
@@ -366,6 +368,7 @@ public struct SessionStore: Sendable {
             durationSec: nil,
             status: .running,
             pid: pid,
+            supervisorPID: supervisorPID,
             exitCode: nil,
             signal: nil,
             stopRequested: false,
@@ -389,6 +392,19 @@ public struct SessionStore: Sendable {
     public func updatePID(_ pid: Int32, for sessionID: String) {
         _ = try? mutateRecord(sessionID: sessionID) { rec in
             rec.pid = pid
+        }
+    }
+
+    public func updateSupervisorPID(_ supervisorPID: Int32?, for sessionID: String) {
+        _ = try? mutateRecord(sessionID: sessionID) { rec in
+            guard rec.status == .running else { return }
+            rec.supervisorPID = supervisorPID
+        }
+    }
+
+    public func markStopRequested(for sessionID: String) {
+        _ = try? mutateRecord(sessionID: sessionID) { rec in
+            rec.stopRequested = true
         }
     }
 
@@ -426,7 +442,8 @@ public struct SessionStore: Sendable {
         let updated = try mutateRecord(sessionID: sessionID) { rec in
             rec.endedAt = endedAt
             rec.durationSec = max(0, endedAt.timeIntervalSince(rec.startedAt))
-            rec.stopRequested = stopRequested
+            rec.stopRequested = rec.stopRequested || stopRequested
+            rec.supervisorPID = nil
             if let peakRamBytes { rec.peakRamBytes = peakRamBytes }
             if let thermalPeak { rec.thermalPeak = SessionTelemetryPayload.thermalStateName(thermalPeak) }
             if let lowPowerMode { rec.lowPowerMode = lowPowerMode }
@@ -697,6 +714,9 @@ public struct SessionStore: Sendable {
 
     private func reconcileIfStale(_ record: SessionRecord) -> SessionRecord {
         guard record.status == .running else { return record }
+        if let supPID = record.supervisorPID, supPID > 0, (kill(supPID, 0) == 0 || errno == EPERM) {
+            return record
+        }
         let pidAlive: Bool
         if let pid = record.pid, pid > 0 {
             pidAlive = kill(pid, 0) == 0 || errno == EPERM
@@ -712,7 +732,11 @@ public struct SessionStore: Sendable {
         let metrics = MullionMetricsSnapshot.load(from: URL(fileURLWithPath: record.paths.metricsPath))
         if let updated = try? mutateRecord(sessionID: record.sessionID, { rec in
             guard rec.status == .running else { return }
+            if let supPID = rec.supervisorPID, supPID > 0, (kill(supPID, 0) == 0 || errno == EPERM) {
+                return
+            }
             rec.status = .unknownExit
+            rec.supervisorPID = nil
             if rec.endedAt == nil { rec.endedAt = Date() }
             if let end = rec.endedAt { rec.durationSec = max(0, end.timeIntervalSince(rec.startedAt)) }
             if let metrics, rec.metrics == nil { rec.metrics = metrics }

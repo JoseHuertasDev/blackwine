@@ -678,6 +678,66 @@ struct AgentPlatformTests {
         // redacted session does not leak QA_API_TOKEN
         let secRespText = ((((resps[2]["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first)?["text"] as? String) ?? ""
         #expect(!secRespText.contains("super_secret_98765"))
+
+        // 8. Round 2 QA regressions:
+        // (a) `apps list --managed-only --stores-only` rejected as conflicting.
+        #expect(try runCLI(["apps", "list", "--managed-only", "--stores-only", "--json"]).status != 0)
+        // (b) `inspect` rejects a plain-text file renamed `.exe`.
+        #expect(try runCLI(["inspect", fakeExe.path, "--json"]).status != 0)
+        // (c) `launch --dry-run` creates ZERO files in a fresh BLACKWINE_DATA_DIR (no bin/xdg-open).
+        let dryDataDir = rootDir.appendingPathComponent("dry-data", isDirectory: true)
+        try FileManager.default.createDirectory(at: dryDataDir, withIntermediateDirectories: true)
+        let fakeRuntimeRoot = rootDir.appendingPathComponent("dry-rt", isDirectory: true)
+        _ = try makeFakeRuntime(in: fakeRuntimeRoot)
+        // Write only library.json (no prefixes.json, no bin/xdg-open).
+        let dryApp = WindowsApp(name: "DryApp", kind: .game, folder: rootDir, executableRelativePath: "valid.exe")
+        let dryLib = AppLibrary(fileURL: dryDataDir.appendingPathComponent("library.json"))
+        try dryLib.add(dryApp)
+        let beforeEntries = Set((try? FileManager.default.subpathsOfDirectory(atPath: dryDataDir.path)) ?? [])
+        let dryProc = Process()
+        dryProc.executableURL = cliURL
+        dryProc.arguments = ["launch", dryApp.id.uuidString, "--dry-run", "--json"]
+        var dryEnv = ProcessInfo.processInfo.environment
+        dryEnv["BLACKWINE_DATA_DIR"] = dryDataDir.path
+        dryEnv["BLACKWINE_CACHE_DIR"] = cacheDir.path
+        dryEnv["BLACKWINE_RUNTIME"] = fakeRuntimeRoot.path
+        dryProc.environment = dryEnv
+        let dryOut = Pipe()
+        dryProc.standardOutput = dryOut
+        dryProc.standardError = Pipe()
+        try dryProc.run()
+        dryProc.waitUntilExit()
+        #expect(dryProc.terminationStatus == 0)
+        let afterEntries = Set((try? FileManager.default.subpathsOfDirectory(atPath: dryDataDir.path)) ?? [])
+        #expect(afterEntries == beforeEntries)
+        #expect(!FileManager.default.fileExists(atPath: dryDataDir.appendingPathComponent("bin/xdg-open").path))
+
+        // (d) Supervised session never flips to `unknown_exit` while supervisorPID is alive,
+        //     and `markStopRequested` is preserved by `finishSession(stopRequested: false)`.
+        let supRec = try sStore.beginSession(
+            sessionID: "20261229-220500-supervised-1",
+            origin: .cli,
+            app: app,
+            peArch: "x86-64",
+            prefix: prefix,
+            runtime: fakeRuntime,
+            command: cmd,
+            logLevel: .standard,
+            pid: 999_999,
+            supervisorPID: ProcessInfo.processInfo.processIdentifier
+        )
+        let reconciledWhileSupervised = try sStore.get(sessionID: supRec.sessionID, reconcileRunning: true)
+        #expect(reconciledWhileSupervised.status == .running)
+        sStore.markStopRequested(for: supRec.sessionID)
+        let finishedSup = try sStore.finishSession(
+            sessionID: supRec.sessionID,
+            launchState: .terminatedBySignal(15),
+            stopRequested: false
+        )
+        #expect(finishedSup.status == .signal)
+        #expect(finishedSup.signal == 15)
+        #expect(finishedSup.stopRequested == true)
+        #expect(finishedSup.supervisorPID == nil)
     }
 }
 

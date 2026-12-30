@@ -99,16 +99,16 @@ enum ExecCommands {
                 exit(code)
             }
 
-            let prefix = try ctx.prefixManager.launchPrefix(for: app, runtimeID: runtime.id)
-
             if parsed.has("--dry-run") {
+                let prefix = try ctx.prefixManager.previewLaunchPrefix(for: app, runtimeID: runtime.id)
                 let plan = try ctx.backend.resolveLaunchPlan(
                     for: app,
                     extraFileArguments: extraFiles,
                     prefix: prefix,
                     runtime: runtime,
                     logLevel: logLevel,
-                    requireInitializedPrefix: false
+                    requireInitializedPrefix: false,
+                    ensureHostHelpers: false
                 )
                 let payload = DryRunPayload(
                     dryRun: true,
@@ -144,6 +144,7 @@ enum ExecCommands {
                 return
             }
 
+            let prefix = try ctx.prefixManager.launchPrefix(for: app, runtimeID: runtime.id)
             try await ctx.backend.ensurePrefixReady(prefix, runtime: runtime)
             PrefixManager.ensureFontSmoothingDefaults(in: prefix)
 
@@ -455,6 +456,12 @@ enum ExecCommands {
         do {
             let parsed = try ParsedArgs.parse(args, valueFlags: ["--app", "--prefix"], boolFlags: ["--force"])
             let force = parsed.has("--force")
+            let targetCount = (parsed.positionals.isEmpty ? 0 : 1)
+                + (parsed.string("--app") != nil ? 1 : 0)
+                + (parsed.string("--prefix") != nil ? 1 : 0)
+            guard targetCount == 1 else {
+                throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) stop [<session-id>|--app <id|name>|--prefix <id|shared>] [--force]")
+            }
 
             if let sessionRef = parsed.positionals.first {
                 guard parsed.positionals.count == 1 else {
@@ -463,8 +470,15 @@ enum ExecCommands {
                 let record = try ctx.sessionStore.get(sessionID: sessionRef)
                 var stopped: [Int32] = []
                 if let pid = record.pid, pid > 0, (kill(pid, 0) == 0 || errno == EPERM) {
+                    ctx.sessionStore.markStopRequested(for: record.sessionID)
                     _ = kill(pid, force ? SIGKILL : SIGTERM)
                     stopped.append(pid)
+                } else if let sup = record.supervisorPID, sup > 0, (kill(sup, 0) == 0 || errno == EPERM) {
+                    ctx.sessionStore.markStopRequested(for: record.sessionID)
+                    if force {
+                        _ = kill(sup, SIGKILL)
+                        stopped.append(sup)
+                    }
                 }
                 let result = StopResult(target: "session:\(record.sessionID)", stoppedPIDs: stopped, forced: force)
                 CLIOutput.emit(result, json: ctx.json) {
@@ -475,6 +489,10 @@ enum ExecCommands {
 
             if let prefixRef = parsed.string("--prefix") {
                 let prefix = try ctx.resolvePrefix(prefixRef)
+                for rec in ctx.sessionStore.list(runningOnly: true, limit: 50, reconcileRunning: false)
+                where rec.prefixPath == prefix.path.path {
+                    ctx.sessionStore.markStopRequested(for: rec.sessionID)
+                }
                 let procs = PrefixProcessInspector.processes(inPrefix: prefix.path.path)
                 if let runtime = ctx.backend.discoverRuntime(probeVersion: false) {
                     let cmd = force
@@ -499,7 +517,8 @@ enum ExecCommands {
                 let running = ctx.sessionStore.list(appID: app.id, runningOnly: true, limit: 10)
                 var stopped: [Int32] = []
                 for rec in running {
-                    if let pid = rec.pid, pid > 0 {
+                    if let pid = rec.pid, pid > 0, (kill(pid, 0) == 0 || errno == EPERM) {
+                        ctx.sessionStore.markStopRequested(for: rec.sessionID)
                         _ = kill(pid, force ? SIGKILL : SIGTERM)
                         stopped.append(pid)
                     }
@@ -510,8 +529,6 @@ enum ExecCommands {
                 }
                 return
             }
-
-            throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) stop [<session-id>|--app <id|name>|--prefix <id|shared>] [--force]")
         } catch {
             CLIOutput.fail(error, defaultCode: "stop_error", json: ctx.json)
         }
@@ -636,6 +653,7 @@ enum ExecCommands {
               let spec = try? JSONDecoder().decode(SupervisorSpec.self, from: data) else {
             exit(1)
         }
+        ctx.sessionStore.updateSupervisorPID(ProcessInfo.processInfo.processIdentifier, for: sessionID)
 
         let cmd = LaunchCommand(
             executable: URL(fileURLWithPath: spec.executablePath),
@@ -701,17 +719,19 @@ enum ExecCommands {
 
         let metrics = MullionMetricsSnapshot.load(from: metricsURL)
         let rawLogText = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        let persistedStopRequested = (try? ctx.sessionStore.get(sessionID: sessionID, reconcileRunning: false).stopRequested) ?? false
+        let stopWasRequested = session.stopWasRequested || persistedStopRequested
         let analysis = CrashAnalyzer.analyze(
             logText: rawLogText,
             launchState: finalState,
-            stopWasRequested: session.stopWasRequested
+            stopWasRequested: stopWasRequested
         )
         let info = ProcessInfo.processInfo
         let peakRam = PrefixResourceSampler.currentResidentBytes(inPrefix: prefixPath)
         _ = try? ctx.sessionStore.finishSession(
             sessionID: sessionID,
             launchState: finalState,
-            stopRequested: session.stopWasRequested,
+            stopRequested: stopWasRequested,
             peakRamBytes: peakRam,
             thermalPeak: info.thermalState,
             lowPowerMode: info.isLowPowerModeEnabled,
@@ -791,6 +811,7 @@ enum ExecCommands {
         supervisor.standardOutput = FileHandle.nullDevice
         supervisor.standardError = FileHandle.nullDevice
         try supervisor.run()
+        ctx.sessionStore.updateSupervisorPID(supervisor.processIdentifier, for: sessionID)
 
         // Wait briefly for the supervisor to populate the child PID (or complete for short-lived commands).
         let deadline = Date().addingTimeInterval(1.5)
@@ -840,6 +861,7 @@ enum ExecCommands {
             runtime: runtime,
             command: command,
             logLevel: logLevel,
+            supervisorPID: ProcessInfo.processInfo.processIdentifier,
             existingLogURL: logURL,
             startedAt: startedAt
         )
@@ -896,17 +918,19 @@ enum ExecCommands {
         ctx.backend.cleanupOrphanedPrefixProcessesIfIdle(prefix: prefix, runtime: runtime)
         let metrics = MullionMetricsSnapshot.load(from: metricsURL)
         let rawLogText = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        let persistedStopRequested = (try? ctx.sessionStore.get(sessionID: sessionID, reconcileRunning: false).stopRequested) ?? false
+        let stopWasRequested = session.stopWasRequested || persistedStopRequested
         let analysis = CrashAnalyzer.analyze(
             logText: rawLogText,
             launchState: finalState,
-            stopWasRequested: session.stopWasRequested
+            stopWasRequested: stopWasRequested
         )
         let info = ProcessInfo.processInfo
         let peakRam = PrefixResourceSampler.currentResidentBytes(inPrefix: prefixPath)
         let finished = try ctx.sessionStore.finishSession(
             sessionID: sessionID,
             launchState: finalState,
-            stopRequested: session.stopWasRequested,
+            stopRequested: stopWasRequested,
             peakRamBytes: peakRam,
             thermalPeak: info.thermalState,
             lowPowerMode: info.isLowPowerModeEnabled,

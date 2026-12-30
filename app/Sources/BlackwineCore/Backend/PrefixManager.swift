@@ -133,6 +133,36 @@ public final class PrefixManager: @unchecked Sendable {
         return try sharedWindowsPrefix(runtimeID: runtimeID)
     }
 
+    /// Resolves the prefix that `launchPrefix(for:runtimeID:)` would select without creating
+    /// directories or writing `prefixes.json` (used by `--dry-run`).
+    public func previewLaunchPrefix(for app: WindowsApp, runtimeID: String?) throws -> WinePrefix {
+        let current = try loadStrict()
+        if let id = app.prefixID, let previous = current.first(where: { $0.id == id }) {
+            if previous.sharedWindows == true { return previous }
+            let executablePath = app.executableURL.resolvingSymlinksInPath().path
+            let installedPath = previous.driveC.resolvingSymlinksInPath().path
+            if executablePath.hasPrefix(installedPath + "/") { return previous }
+        }
+        if let shared = current.first(where: { $0.sharedWindows == true }) {
+            return shared
+        }
+        let steam = current.first {
+            $0.isInitialized() && FileManager.default.fileExists(
+                atPath: $0.driveC.appendingPathComponent("Program Files (x86)/Steam/steam.exe").path
+            )
+        }
+        if let existing = steam ?? current.first(where: { $0.name == "Portable" }) {
+            return existing
+        }
+        var virtual = WinePrefix(
+            name: "Windows",
+            path: storageRoot.appendingPathComponent("Prefixes/windows-uninitialized", isDirectory: true),
+            runtimeID: runtimeID
+        )
+        virtual.sharedWindows = true
+        return virtual
+    }
+
     public func trashPrefix(id: UUID) throws {
         let target: WinePrefix? = lock.withLock { _prefixes.first { $0.id == id } }
         guard let prefix = target, prefix.sharedWindows != true else { throw BlackwineError.prefixNotFound }

@@ -252,6 +252,9 @@ enum ReadCommands {
                 guard parsed.positionals.isEmpty else {
                     throw BlackwineError.invalidArgument("Unexpected argument: \(parsed.positionals[0])")
                 }
+                if parsed.has("--managed-only") && parsed.has("--stores-only") {
+                    throw BlackwineError.invalidArgument("Cannot combine --managed-only and --stores-only.")
+                }
                 let saved = try ctx.library.loadStrict()
                 let prefixes = try ctx.prefixManager.loadStrict()
                 let discovered = StoreLibraryScanner.scan(prefixes: prefixes).map { $0.asWindowsApp() }
@@ -622,8 +625,12 @@ enum ReadCommands {
                 throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) inspect <file.exe|msi> [--json]")
             }
             let url = URL(fileURLWithPath: parsed.positionals[0]).standardizedFileURL
-            guard FileManager.default.fileExists(atPath: url.path) else {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
                 throw BlackwineError.notFound("File not found: \(url.path)")
+            }
+            if url.pathExtension.lowercased() == "exe" {
+                _ = try PEInspector.inspect(url)
             }
             let analysis = WindowsEntryClassifier.classify(url)
             let icon = url.pathExtension.lowercased() == "exe" ? (try? PEIconExtractor.extract(from: url)) : nil

@@ -244,7 +244,12 @@ public struct WineBackend: Sendable {
 
     // MARK: - Command Builders
 
-    public func baseEnvironment(prefix: WinePrefix, runtime: WineRuntime, logLevel: LogLevel = .standard) -> [String: String] {
+    public func baseEnvironment(
+        prefix: WinePrefix,
+        runtime: WineRuntime,
+        logLevel: LogLevel = .standard,
+        ensureHostHelpers: Bool = true
+    ) -> [String: String] {
         var env: [String: String] = [
             "WINEPREFIX": prefix.path.path,
             "WINEDEBUG": logLevel.wineDebug,
@@ -253,7 +258,9 @@ public struct WineBackend: Sendable {
         ]
         #if STEAM_LAB
         let home = AppSettings.supportDirectory.appendingPathComponent("WineHome", isDirectory: true)
-        try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        if ensureHostHelpers {
+            try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        }
         env["HOME"] = home.path
         env["CFFIXED_USER_HOME"] = home.path
         env["XDG_CONFIG_HOME"] = home.appendingPathComponent(".config").path
@@ -271,8 +278,15 @@ public struct WineBackend: Sendable {
             env.merge(FEXAOTService.environment(cacheDirectory: fexCacheDirectory)) { _, new in new }
         }
         // URLs opened by Windows apps or services (winebrowser → xdg-open) go through BlackWine's macOS URL opener.
-        if let helpers = HostIntegration.ensureURLOpener() {
-            env["PATH"] = HostIntegration.path(prepending: helpers, to: ProcessInfo.processInfo.environment["PATH"])
+        if ensureHostHelpers {
+            if let helpers = HostIntegration.ensureURLOpener() {
+                env["PATH"] = HostIntegration.path(prepending: helpers, to: ProcessInfo.processInfo.environment["PATH"])
+            }
+        } else {
+            env["PATH"] = HostIntegration.path(
+                prepending: HostIntegration.defaultHelpersDirectory,
+                to: ProcessInfo.processInfo.environment["PATH"]
+            )
         }
         return env
     }
@@ -524,7 +538,8 @@ public struct WineBackend: Sendable {
         logLevel: LogLevel = .standard,
         metricsOutputURL: URL? = nil,
         hostPID: Int32? = nil,
-        requireInitializedPrefix: Bool = true
+        requireInitializedPrefix: Bool = true,
+        ensureHostHelpers: Bool = false
     ) throws -> LaunchPlan {
         // A linked game must be handed to Steam before entering this direct path.
         guard app.steamShortcut == nil else { throw SteamShortcut.Issue.unavailable }
@@ -549,7 +564,12 @@ public struct WineBackend: Sendable {
 
         try Self.validateUserEnvironment(app.environment)
 
-        var env = baseEnvironment(prefix: prefix, runtime: runtime, logLevel: logLevel)
+        var env = baseEnvironment(
+            prefix: prefix,
+            runtime: runtime,
+            logLevel: logLevel,
+            ensureHostHelpers: ensureHostHelpers
+        )
         var notes: [String] = ["Runtime ARM64 nativo (0 % Rosetta) · PE \(pe.machine.rawValue)"]
 
         switch app.graphics.syncMode {
@@ -737,7 +757,8 @@ public struct WineBackend: Sendable {
             logLevel: logLevel,
             metricsOutputURL: metricsOutputURL,
             hostPID: hostPID,
-            requireInitializedPrefix: true
+            requireInitializedPrefix: true,
+            ensureHostHelpers: true
         )
         Self.syncCoreRuntimeDLLs(into: prefix, from: runtime)
         PrefixManager.syncExternalVolumes(in: prefix)
