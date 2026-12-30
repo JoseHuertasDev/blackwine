@@ -17,6 +17,23 @@ public final class PrefixManager: @unchecked Sendable {
 
     public var allPrefixes: [WinePrefix] { lock.withLock { _prefixes } }
 
+    @discardableResult
+    public func reload() -> [WinePrefix] {
+        lock.withLock {
+            _prefixes = store.load(default: [])
+            return _prefixes
+        }
+    }
+
+    /// Reads `prefixes.json` strictly, throwing if the file exists and contains malformed JSON.
+    public func loadStrict() throws -> [WinePrefix] {
+        try lock.withLock {
+            let loaded = try store.loadStrict(default: [])
+            _prefixes = loaded
+            return loaded
+        }
+    }
+
     public func prefix(id: UUID) -> WinePrefix? {
         lock.withLock { _prefixes.first { $0.id == id } }
     }
@@ -25,42 +42,83 @@ public final class PrefixManager: @unchecked Sendable {
         try lock.withLock { try createPrefixLocked(name: name, runtimeID: runtimeID) }
     }
 
+    private func mergedWithDiskLocked() throws -> [WinePrefix] {
+        guard FileManager.default.fileExists(atPath: store.fileURL.path) else { return _prefixes }
+        let onDisk = try store.loadStrict(default: _prefixes)
+        let inMemoryByID = Dictionary(uniqueKeysWithValues: _prefixes.map { ($0.id, $0) })
+        return onDisk.map { diskItem in
+            if let mem = inMemoryByID[diskItem.id],
+               mem.name == diskItem.name,
+               mem.path == diskItem.path,
+               mem.runtimeID == diskItem.runtimeID,
+               mem.sharedWindows == diskItem.sharedWindows {
+                return mem
+            }
+            return diskItem
+        }
+    }
+
     private func createPrefixLocked(name: String, runtimeID: String?, shared: Bool = false) throws -> WinePrefix {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let id = UUID()
         let slug = Self.slug(trimmed.isEmpty ? "app" : trimmed)
         let path = storageRoot.appendingPathComponent("Prefixes/\(slug)-\(id.uuidString.prefix(8))", isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
-        } catch {
-            throw BlackwineError.persistenceFailed(error.localizedDescription)
-        }
         var prefix = WinePrefix(id: id, name: trimmed.isEmpty ? "App" : trimmed, path: path, runtimeID: runtimeID)
         if shared { prefix.sharedWindows = true }
-        let updated = _prefixes + [prefix]
-        try store.save(updated)
+        let updated: [WinePrefix] = try CoordinatedFileLock.withExclusiveLock(on: store.fileURL) {
+            var current = try mergedWithDiskLocked()
+            do {
+                try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+            } catch {
+                throw BlackwineError.persistenceFailed(error.localizedDescription)
+            }
+            current.append(prefix)
+            try store.save(current)
+            return current
+        }
         _prefixes = updated
+        StoreChangeNotifier.post(.prefixes, supportDirectory: storageRoot)
         return prefix
     }
 
     public func sharedWindowsPrefix(runtimeID: String?) throws -> WinePrefix {
         try lock.withLock {
-            if let shared = _prefixes.first(where: { $0.sharedWindows == true }) { return shared }
+            let result: WinePrefix = try CoordinatedFileLock.withExclusiveLock(on: store.fileURL) {
+                var current = try mergedWithDiskLocked()
+                if let shared = current.first(where: { $0.sharedWindows == true }) {
+                    _prefixes = current
+                    return shared
+                }
 
-            // Reuse a registered Steam installation so games can find the existing client.
-            let steam = _prefixes.firstIndex {
-                $0.isInitialized() && FileManager.default.fileExists(
-                    atPath: $0.driveC.appendingPathComponent("Program Files (x86)/Steam/steam.exe").path
-                )
+                // Reuse a registered Steam installation so games can find the existing client.
+                let steam = current.firstIndex {
+                    $0.isInitialized() && FileManager.default.fileExists(
+                        atPath: $0.driveC.appendingPathComponent("Program Files (x86)/Steam/steam.exe").path
+                    )
+                }
+                guard let index = steam ?? current.firstIndex(where: { $0.name == "Portable" }) else {
+                    let id = UUID()
+                    let path = storageRoot.appendingPathComponent("Prefixes/windows-\(id.uuidString.prefix(8))", isDirectory: true)
+                    do {
+                        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+                    } catch {
+                        throw BlackwineError.persistenceFailed(error.localizedDescription)
+                    }
+                    var prefix = WinePrefix(id: id, name: "Windows", path: path, runtimeID: runtimeID)
+                    prefix.sharedWindows = true
+                    current.append(prefix)
+                    try store.save(current)
+                    _prefixes = current
+                    StoreChangeNotifier.post(.prefixes, supportDirectory: storageRoot)
+                    return prefix
+                }
+                current[index].sharedWindows = true
+                try store.save(current)
+                _prefixes = current
+                StoreChangeNotifier.post(.prefixes, supportDirectory: storageRoot)
+                return current[index]
             }
-            guard let index = steam ?? _prefixes.firstIndex(where: { $0.name == "Portable" }) else {
-                return try createPrefixLocked(name: "Windows", runtimeID: runtimeID, shared: true)
-            }
-            var updated = _prefixes
-            updated[index].sharedWindows = true
-            try store.save(updated)
-            _prefixes = updated
-            return updated[index]
+            return result
         }
     }
 
@@ -75,6 +133,36 @@ public final class PrefixManager: @unchecked Sendable {
         return try sharedWindowsPrefix(runtimeID: runtimeID)
     }
 
+    /// Resolves the prefix that `launchPrefix(for:runtimeID:)` would select without creating
+    /// directories or writing `prefixes.json` (used by `--dry-run`).
+    public func previewLaunchPrefix(for app: WindowsApp, runtimeID: String?) throws -> WinePrefix {
+        let current = try loadStrict()
+        if let id = app.prefixID, let previous = current.first(where: { $0.id == id }) {
+            if previous.sharedWindows == true { return previous }
+            let executablePath = app.executableURL.resolvingSymlinksInPath().path
+            let installedPath = previous.driveC.resolvingSymlinksInPath().path
+            if executablePath.hasPrefix(installedPath + "/") { return previous }
+        }
+        if let shared = current.first(where: { $0.sharedWindows == true }) {
+            return shared
+        }
+        let steam = current.first {
+            $0.isInitialized() && FileManager.default.fileExists(
+                atPath: $0.driveC.appendingPathComponent("Program Files (x86)/Steam/steam.exe").path
+            )
+        }
+        if let existing = steam ?? current.first(where: { $0.name == "Portable" }) {
+            return existing
+        }
+        var virtual = WinePrefix(
+            name: "Windows",
+            path: storageRoot.appendingPathComponent("Prefixes/windows-uninitialized", isDirectory: true),
+            runtimeID: runtimeID
+        )
+        virtual.sharedWindows = true
+        return virtual
+    }
+
     public func trashPrefix(id: UUID) throws {
         let target: WinePrefix? = lock.withLock { _prefixes.first { $0.id == id } }
         guard let prefix = target, prefix.sharedWindows != true else { throw BlackwineError.prefixNotFound }
@@ -82,8 +170,14 @@ public final class PrefixManager: @unchecked Sendable {
             try FileManager.default.trashItem(at: prefix.path, resultingItemURL: nil)
         }
         try lock.withLock {
-            _prefixes.removeAll { $0.id == id }
-            try store.save(_prefixes)
+            let updated: [WinePrefix] = try CoordinatedFileLock.withExclusiveLock(on: store.fileURL) {
+                var current = try mergedWithDiskLocked()
+                current.removeAll { $0.id == id }
+                try store.save(current)
+                return current
+            }
+            _prefixes = updated
+            StoreChangeNotifier.post(.prefixes, supportDirectory: storageRoot)
         }
     }
 

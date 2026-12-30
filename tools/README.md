@@ -10,7 +10,7 @@ Utilidades de verificación del repositorio. Los scripts de bootstrap, compilaci
 - `server/telemetry/` recibe los informes de rendimiento. `tests/dx12-smoke/` prueba el runtime gráfico.
 - `tools/cleanroom/`, `tools/docs/` y `tools/perf/` verifican las fuentes, los enlaces y el rendimiento.
 - `.github/ISSUE_TEMPLATE/` y `.github/workflows/` definen los formularios y la integración continua.
-- `.claude/skills/` contiene guías de desarrollo.
+- `.claude/skills/` contiene guías de desarrollo y `skills/blackwine/` empaqueta la guía multi-agente distribuida con la app.
 
 ## `cleanroom/` — clean-room, licencias y portabilidad
 

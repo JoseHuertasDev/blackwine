@@ -69,6 +69,7 @@ echo "==> Building BlackWine ($CONFIG, arm64-apple-macosx15.0)..."
   swift build -c "$CONFIG" --product blackwine --triple arm64-apple-macosx15.0
   swift build -c "$CONFIG" --product blackwinectl --triple arm64-apple-macosx15.0
   swift build -c "$CONFIG" --product blackwine-host --triple arm64-apple-macosx15.0
+  swift build -c "$CONFIG" --product blackwine-mcp --triple arm64-apple-macosx15.0
 )
 
 BIN_DIR="$(cd "$APP_PKG" && swift build -c "$CONFIG" --triple arm64-apple-macosx15.0 --show-bin-path)"
@@ -79,11 +80,20 @@ mkdir -p "$OUT_APP/Contents/MacOS" "$OUT_APP/Contents/Resources"
 cp "$BIN_DIR/blackwine" "$OUT_APP/Contents/MacOS/blackwine"
 cp "$BIN_DIR/blackwinectl" "$OUT_APP/Contents/MacOS/blackwinectl"
 cp "$BIN_DIR/blackwine-host" "$OUT_APP/Contents/MacOS/blackwine-host"
-chmod 755 "$OUT_APP/Contents/MacOS/blackwine" "$OUT_APP/Contents/MacOS/blackwinectl" "$OUT_APP/Contents/MacOS/blackwine-host"
+cp "$BIN_DIR/blackwine-mcp" "$OUT_APP/Contents/MacOS/blackwine-mcp"
+chmod 755 "$OUT_APP/Contents/MacOS/blackwine" "$OUT_APP/Contents/MacOS/blackwinectl" "$OUT_APP/Contents/MacOS/blackwine-host" "$OUT_APP/Contents/MacOS/blackwine-mcp"
 
 # Copy GPL-3.0 license and attribution notices into bundle Resources.
 cp "$APP_PKG/LICENSE" "$OUT_APP/Contents/Resources/LICENSE"
 cp "$APP_PKG/NOTICE.md" "$OUT_APP/Contents/Resources/NOTICE.md"
+
+# Bundle agent skill and Claude Desktop .mcpb extension into Resources.
+mkdir -p "$OUT_APP/Contents/Resources/skills/blackwine"
+cp "$REPO_ROOT/skills/blackwine/SKILL.md" "$OUT_APP/Contents/Resources/skills/blackwine/SKILL.md"
+chmod 644 "$OUT_APP/Contents/Resources/skills/blackwine/SKILL.md"
+python3 "$REPO_ROOT/scripts/build-mcpb.py" \
+  --output "$OUT_APP/Contents/Resources/BlackWine.mcpb" \
+  --version "${BLACKWINE_VERSION:-0.1.0}"
 
 # Bundle FEX AOT .pdata pre-seeding script into Resources/scripts/.
 mkdir -p "$OUT_APP/Contents/Resources/scripts"
@@ -594,12 +604,14 @@ if [[ "$IDENTITY" != "-" ]]; then
   echo "==> Signing $OUT_APP with identity: $IDENTITY"
   codesign --force --options runtime --timestamp --sign "$IDENTITY" "$OUT_APP/Contents/MacOS/blackwinectl"
   codesign --force --options runtime --timestamp --sign "$IDENTITY" "$OUT_APP/Contents/MacOS/blackwine-host"
+  codesign --force --options runtime --timestamp --sign "$IDENTITY" "$OUT_APP/Contents/MacOS/blackwine-mcp"
   codesign --force --options runtime --timestamp --sign "$IDENTITY" "$OUT_APP/Contents/MacOS/blackwine"
   codesign --force --options runtime --timestamp --sign "$IDENTITY" "$OUT_APP"
 else
   echo "==> Ad-hoc signing $OUT_APP"
   codesign --force --sign - "$OUT_APP/Contents/MacOS/blackwinectl"
   codesign --force --sign - "$OUT_APP/Contents/MacOS/blackwine-host"
+  codesign --force --sign - "$OUT_APP/Contents/MacOS/blackwine-mcp"
   codesign --force --sign - "$OUT_APP/Contents/MacOS/blackwine"
   codesign --force --sign - "$OUT_APP"
 fi

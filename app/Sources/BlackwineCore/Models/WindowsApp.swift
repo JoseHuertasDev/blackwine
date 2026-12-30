@@ -181,6 +181,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var completedSessionsCount: Int = 0
     public var lastSupportPromptAt: Date? = nil
     public var runtimePackageID: String? = nil
+    public var mcpAllowWrites: Bool = false
+    public var mcpRedactLogs: Bool = true
 
     public init(
         customRuntimePath: URL? = nil,
@@ -193,7 +195,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         completedOnboarding: Bool = false,
         completedSessionsCount: Int = 0,
         lastSupportPromptAt: Date? = nil,
-        runtimePackageID: String? = nil
+        runtimePackageID: String? = nil,
+        mcpAllowWrites: Bool = false,
+        mcpRedactLogs: Bool = true
     ) {
         self.customRuntimePath = customRuntimePath
         self.defaultProfile = defaultProfile
@@ -206,6 +210,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.completedSessionsCount = completedSessionsCount
         self.lastSupportPromptAt = lastSupportPromptAt
         self.runtimePackageID = runtimePackageID
+        self.mcpAllowWrites = mcpAllowWrites
+        self.mcpRedactLogs = mcpRedactLogs
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -220,6 +226,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case completedSessionsCount
         case lastSupportPromptAt
         case runtimePackageID
+        case mcpAllowWrites
+        case mcpRedactLogs
     }
 
     public init(from decoder: Decoder) throws {
@@ -235,6 +243,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.completedSessionsCount = try container.decodeIfPresent(Int.self, forKey: .completedSessionsCount) ?? 0
         self.lastSupportPromptAt = try container.decodeIfPresent(Date.self, forKey: .lastSupportPromptAt)
         self.runtimePackageID = try container.decodeIfPresent(String.self, forKey: .runtimePackageID)
+        self.mcpAllowWrites = try container.decodeIfPresent(Bool.self, forKey: .mcpAllowWrites) ?? false
+        self.mcpRedactLogs = try container.decodeIfPresent(Bool.self, forKey: .mcpRedactLogs) ?? true
     }
 
     public static var supportDirectory: URL {
@@ -254,7 +264,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         #if STEAM_LAB
         supportDirectory.appendingPathComponent("Caches", isDirectory: true)
         #else
-        (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        if let custom = ProcessInfo.processInfo.environment["BLACKWINE_CACHE_DIR"], custom.hasPrefix("/") {
+            return URL(fileURLWithPath: custom, isDirectory: true)
+        }
+        return (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory()))
             .appendingPathComponent("blackwine", isDirectory: true)
         #endif
@@ -284,6 +297,23 @@ public struct JSONFileStore<Value: Codable & Sendable>: Sendable {
         return (try? decoder.decode(Value.self, from: data)) ?? fallback
     }
 
+    /// Reads and decodes `fileURL` strictly. Returns `fallback` only when the file does not exist;
+    /// throws `BlackwineError.persistenceFailed` if the file exists but cannot be read or decoded,
+    /// so corrupt JSON is never mistaken for an empty store or silently overwritten.
+    public func loadStrict(default fallback: Value) throws -> Value {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return fallback }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return try decoder.decode(Value.self, from: data)
+        } catch {
+            throw BlackwineError.persistenceFailed(
+                "Malformed or unreadable \(fileURL.lastPathComponent): \(error.localizedDescription)"
+            )
+        }
+    }
+
     public func save(_ value: Value) throws {
         let fm = FileManager.default
         let dir = fileURL.deletingLastPathComponent()
@@ -296,6 +326,15 @@ public struct JSONFileStore<Value: Codable & Sendable>: Sendable {
             try data.write(to: fileURL, options: .atomic)
         } catch {
             throw BlackwineError.persistenceFailed(error.localizedDescription)
+        }
+    }
+
+    public func updateLocked(default fallback: Value, _ mutate: (inout Value) throws -> Void) throws -> Value {
+        try CoordinatedFileLock.withExclusiveLock(on: fileURL) {
+            var current = try loadStrict(default: fallback)
+            try mutate(&current)
+            try save(current)
+            return current
         }
     }
 }
