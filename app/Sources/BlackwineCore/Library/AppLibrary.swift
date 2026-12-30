@@ -32,6 +32,15 @@ public final class AppLibrary: @unchecked Sendable {
         }
     }
 
+    /// Reads `library.json` strictly, throwing if the file exists and contains malformed JSON.
+    public func loadStrict() throws -> [WindowsApp] {
+        try lock.withLock {
+            let loaded = try store.loadStrict(default: Document()).apps
+            _apps = loaded
+            return loaded
+        }
+    }
+
     public func add(_ app: WindowsApp) throws {
         try lock.withLock {
             try mutateAcrossProcesses { current in
@@ -57,14 +66,12 @@ public final class AppLibrary: @unchecked Sendable {
         }
     }
 
-    // Called under lock. Re-reads disk under a cross-process file lock so concurrent CLI/GUI
-    // writes never clobber each other, and preserves the last saved list on write failure.
+    // Called under lock. Re-reads disk strictly under a cross-process file lock so concurrent CLI/GUI
+    // writes never clobber each other and corrupt JSON is never silently overwritten.
     private func mutateAcrossProcesses(_ mutate: (inout [WindowsApp]) throws -> Void) throws {
         let supportDir = store.fileURL.deletingLastPathComponent()
         let saved: [WindowsApp] = try CoordinatedFileLock.withExclusiveLock(on: store.fileURL) {
-            var current = FileManager.default.fileExists(atPath: store.fileURL.path)
-                ? store.load(default: Document(apps: _apps)).apps
-                : _apps
+            var current = try store.loadStrict(default: Document(apps: _apps)).apps
             try mutate(&current)
             try store.save(Document(apps: current))
             return current

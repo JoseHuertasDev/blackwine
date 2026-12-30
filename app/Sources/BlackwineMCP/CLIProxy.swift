@@ -61,7 +61,8 @@ enum CLIProxy {
 
         let process = Process()
         process.executableURL = config.cliURL
-        process.arguments = arguments + ["--json"]
+        // Always place global --json BEFORE any subcommand or `--` passthrough delimiter.
+        process.arguments = ["--json"] + arguments
         process.environment = ProcessInfo.processInfo.environment
         process.standardInput = FileHandle.nullDevice
 

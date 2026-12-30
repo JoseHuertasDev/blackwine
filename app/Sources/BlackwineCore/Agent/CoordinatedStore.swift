@@ -242,7 +242,10 @@ public enum AgentIntegrationInstaller {
                 ]
             ]
         ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: payload,
+            options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        ),
               let text = String(data: data, encoding: .utf8) else {
             return "{}"
         }

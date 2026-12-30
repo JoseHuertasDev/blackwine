@@ -34,26 +34,43 @@ enum ExecCommands {
         let samplesPath: String
     }
 
+    /// Persisted transiently while the detached supervisor starts and monitors a `--detach` session.
+    private struct SupervisorSpec: Codable {
+        let sessionID: String
+        let executablePath: String
+        let arguments: [String]
+        let environment: [String: String]
+        let workingDirectoryPath: String?
+        let waitsForChildProcesses: Bool
+        let notes: [String]
+        let prefixPath: String
+        let prefixID: UUID
+        let logPath: String
+        let metricsPath: String
+        let appExecutablePath: String
+        let runAOT: Bool
+    }
+
     // MARK: - launch
 
     static func runLaunch(args: [String], ctx: CLIContext) async {
-        let parsed = ParsedArgs(
-            args,
-            valueFlags: ["--env", "--arg", "--log-level"],
-            boolFlags: ["--json", "--dry-run", "--detach", "--no-aot"]
-        )
-        guard let appRef = parsed.positionals.first else {
-            CLIOutput.fail("Usage: blackwinectl launch <app-id|name> [--dry-run] [--detach] [--env K=V] [--arg ...] [--log-level errors|standard|verbose] [files...]", code: "usage", json: ctx.json)
-        }
-        let extraFiles = parsed.positionals.dropFirst().map { URL(fileURLWithPath: $0) }
-
         do {
+            let parsed = try ParsedArgs.parse(
+                args,
+                valueFlags: ["--env", "--arg", "--log-level"],
+                boolFlags: ["--dry-run", "--detach", "--no-aot"]
+            )
+            guard let appRef = parsed.positionals.first else {
+                throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) launch <app-id|name> [--dry-run] [--detach] [--env K=V] [--arg ...] [--log-level errors|standard|verbose] [files...]")
+            }
+            let extraFiles = parsed.positionals.dropFirst().map { URL(fileURLWithPath: $0) }
+            let logLevel = try parsed.strictEnum("--log-level", as: LogLevel.self) ?? ctx.settings.logLevel
+
             var app = try ctx.resolveApp(appRef)
             let overrides = try CLIOutput.parseEnvAssignments(parsed.strings("--env"))
             for (k, v) in overrides { app.environment[k] = v }
             let extraArgs = parsed.strings("--arg")
             if !extraArgs.isEmpty { app.arguments.append(contentsOf: extraArgs) }
-            let logLevel = parsed.string("--log-level").flatMap(LogLevel.init(rawValue:)) ?? ctx.settings.logLevel
 
             guard let runtime = ctx.backend.discoverRuntime(probeVersion: false) else {
                 throw BlackwineError.runtimeUnavailable("BlackWine ARM64 runtime not found.")
@@ -143,9 +160,10 @@ enum ExecCommands {
                 metricsOutputURL: metricsURL
             )
             let peArch = (try? PEInspector.inspect(app.executableURL).machine.rawValue) ?? "unknown"
+            let runAOT = ctx.settings.enableFEXAOT && !parsed.has("--no-aot")
 
             if parsed.has("--detach") {
-                let result = try spawnDetached(
+                let result = try spawnDetachedSupervised(
                     sessionID: sessionID,
                     origin: .cli,
                     app: app,
@@ -155,10 +173,11 @@ enum ExecCommands {
                     command: cmd,
                     logLevel: logLevel,
                     paths: paths,
+                    runAOT: runAOT,
                     ctx: ctx
                 )
                 CLIOutput.emit(result, json: ctx.json) {
-                    "Launched \(app.name) detached · session=\(result.sessionID) pid=\(result.pid ?? 0) log=\(result.logPath)"
+                    "Launched \(app.name) detached · session=\(result.sessionID) pid=\(result.pid ?? 0) status=\(result.status) log=\(result.logPath)"
                 }
                 return
             }
@@ -175,7 +194,7 @@ enum ExecCommands {
                 logURL: logURL,
                 metricsURL: metricsURL,
                 streamOutput: !ctx.json,
-                runAOT: ctx.settings.enableFEXAOT && !parsed.has("--no-aot"),
+                runAOT: runAOT,
                 ctx: ctx
             )
             if ctx.json {
@@ -184,24 +203,25 @@ enum ExecCommands {
             if let code = result.exitCode { exit(code) }
             if let sig = result.signal { exit(128 + sig) }
         } catch {
-            CLIOutput.fail(error.localizedDescription, code: "launch_error", json: ctx.json)
+            CLIOutput.fail(error, defaultCode: "launch_error", json: ctx.json)
         }
     }
 
     // MARK: - run
 
     static func runDirect(args: [String], ctx: CLIContext) async {
-        let parsed = ParsedArgs(
-            args,
-            valueFlags: ["--prefix", "--cwd", "--env", "--log-level"],
-            boolFlags: ["--json", "--detach"]
-        )
-        guard let rawExe = parsed.positionals.first else {
-            CLIOutput.fail("Usage: blackwinectl run <file.exe|msi> [--prefix <id|shared>] [--cwd <dir>] [--env K=V] [--detach] [-- args...]", code: "usage", json: ctx.json)
-        }
-        let extraArgs = Array(parsed.positionals.dropFirst()) + parsed.passthrough
-
         do {
+            let parsed = try ParsedArgs.parse(
+                args,
+                valueFlags: ["--prefix", "--cwd", "--env", "--log-level"],
+                boolFlags: ["--detach"]
+            )
+            guard let rawExe = parsed.positionals.first else {
+                throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) run <file.exe|msi> [--prefix <id|shared>] [--cwd <dir>] [--env K=V] [--detach] [-- args...]")
+            }
+            let extraArgs = Array(parsed.positionals.dropFirst()) + parsed.passthrough
+            let logLevel = try parsed.strictEnum("--log-level", as: LogLevel.self) ?? ctx.settings.logLevel
+
             let exe = URL(fileURLWithPath: rawExe).standardizedFileURL
             guard FileManager.default.fileExists(atPath: exe.path) else {
                 throw BlackwineError.executableNotFound(path: exe.path)
@@ -214,7 +234,6 @@ enum ExecCommands {
             PrefixManager.ensureFontSmoothingDefaults(in: prefix)
 
             let envOverrides = try CLIOutput.parseEnvAssignments(parsed.strings("--env"))
-            let logLevel = parsed.string("--log-level").flatMap(LogLevel.init(rawValue:)) ?? ctx.settings.logLevel
             let cwd = parsed.string("--cwd").map { URL(fileURLWithPath: $0).standardizedFileURL }
 
             let isMSI = exe.pathExtension.lowercased() == "msi"
@@ -256,7 +275,7 @@ enum ExecCommands {
 
             let peArch = isMSI ? "msi" : ((try? PEInspector.inspect(exe).machine.rawValue) ?? "unknown")
             if parsed.has("--detach") {
-                let result = try spawnDetached(
+                let result = try spawnDetachedSupervised(
                     sessionID: sessionID,
                     origin: .cli,
                     app: temp,
@@ -266,10 +285,11 @@ enum ExecCommands {
                     command: cmd,
                     logLevel: logLevel,
                     paths: paths,
+                    runAOT: false,
                     ctx: ctx
                 )
                 CLIOutput.emit(result, json: ctx.json) {
-                    "Started \(temp.name) detached · session=\(result.sessionID) pid=\(result.pid ?? 0) log=\(result.logPath)"
+                    "Started \(temp.name) detached · session=\(result.sessionID) pid=\(result.pid ?? 0) status=\(result.status) log=\(result.logPath)"
                 }
                 return
             }
@@ -295,58 +315,63 @@ enum ExecCommands {
             if let code = result.exitCode { exit(code) }
             if let sig = result.signal { exit(128 + sig) }
         } catch {
-            CLIOutput.fail(error.localizedDescription, code: "run_error", json: ctx.json)
+            CLIOutput.fail(error, defaultCode: "run_error", json: ctx.json)
         }
     }
 
     // MARK: - wine (run reg, msiexec, wineboot, cmd, winecfg, etc. inside the managed prefix)
 
     static func runWineTool(args: [String], ctx: CLIContext) async {
-        // Parse BlackWine flags up to the first positional (the Wine tool name);
-        // everything after the tool name belongs to the Wine tool itself.
-        var bwArgs: [String] = []
-        var toolArgs: [String] = []
-        let valueFlags: Set<String> = ["--prefix", "--cwd", "--env"]
-        let boolFlags: Set<String> = ["--json", "--detach"]
+        do {
+            // Parse BlackWine flags up to `--` or the first positional (the Wine tool name);
+            // everything after the tool name belongs to the Wine tool itself.
+            var bwArgs: [String] = []
+            var toolArgs: [String] = []
+            let valueFlags: Set<String> = ["--prefix", "--cwd", "--env"]
+            let boolFlags: Set<String> = ["--detach"]
 
-        var i = 0
-        while i < args.count {
-            let tok = args[i]
-            if tok == "--" {
-                toolArgs.append(contentsOf: args[(i + 1)...])
-                break
-            }
-            if toolArgs.isEmpty && tok.hasPrefix("--") {
-                if let eq = tok.firstIndex(of: "=") {
-                    let key = String(tok[..<eq])
-                    if valueFlags.contains(key) || boolFlags.contains(key) {
+            var i = 0
+            while i < args.count {
+                let tok = args[i]
+                if tok == "--" {
+                    toolArgs.append(contentsOf: args[(i + 1)...])
+                    break
+                }
+                if toolArgs.isEmpty && tok.hasPrefix("-") {
+                    if let eq = tok.firstIndex(of: "=") {
+                        let key = String(tok[..<eq])
+                        guard valueFlags.contains(key) else {
+                            throw BlackwineError.invalidArgument("Unknown option before Wine tool: \(key)")
+                        }
                         bwArgs.append(tok)
                         i += 1
                         continue
                     }
+                    if valueFlags.contains(tok) {
+                        guard i + 1 < args.count else {
+                            throw BlackwineError.invalidArgument("Missing value for option: \(tok)")
+                        }
+                        bwArgs.append(tok)
+                        bwArgs.append(args[i + 1])
+                        i += 2
+                        continue
+                    }
+                    if boolFlags.contains(tok) {
+                        bwArgs.append(tok)
+                        i += 1
+                        continue
+                    }
+                    throw BlackwineError.invalidArgument("Unknown option before Wine tool: \(tok). Pass '--' before Wine tool flags.")
                 }
-                if valueFlags.contains(tok), i + 1 < args.count {
-                    bwArgs.append(tok)
-                    bwArgs.append(args[i + 1])
-                    i += 2
-                    continue
-                }
-                if boolFlags.contains(tok) {
-                    bwArgs.append(tok)
-                    i += 1
-                    continue
-                }
+                toolArgs.append(tok)
+                i += 1
             }
-            toolArgs.append(tok)
-            i += 1
-        }
 
-        let parsed = ParsedArgs(bwArgs, valueFlags: valueFlags, boolFlags: boolFlags)
-        guard let tool = toolArgs.first, !tool.isEmpty else {
-            CLIOutput.fail("Usage: blackwinectl wine [--prefix <id|shared>] [--env K=V] [--cwd <dir>] [--detach] <tool> [args...]", code: "usage", json: ctx.json)
-        }
+            let parsed = try ParsedArgs.parse(bwArgs, valueFlags: valueFlags, boolFlags: boolFlags)
+            guard let tool = toolArgs.first, !tool.isEmpty else {
+                throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) wine [--prefix <id|shared>] [--env K=V] [--cwd <dir>] [--detach] [--] <tool> [args...]")
+            }
 
-        do {
             guard let runtime = ctx.backend.discoverRuntime(probeVersion: false) else {
                 throw BlackwineError.runtimeUnavailable("BlackWine ARM64 runtime not found.")
             }
@@ -374,7 +399,7 @@ enum ExecCommands {
             )
 
             if parsed.has("--detach") {
-                let result = try spawnDetached(
+                let result = try spawnDetachedSupervised(
                     sessionID: sessionID,
                     origin: .cli,
                     app: tempApp,
@@ -384,10 +409,11 @@ enum ExecCommands {
                     command: cmd,
                     logLevel: ctx.settings.logLevel,
                     paths: paths,
+                    runAOT: false,
                     ctx: ctx
                 )
                 CLIOutput.emit(result, json: ctx.json) {
-                    "Started wine \(tool) detached · session=\(result.sessionID) pid=\(result.pid ?? 0)"
+                    "Started wine \(tool) detached · session=\(result.sessionID) pid=\(result.pid ?? 0) status=\(result.status)"
                 }
                 return
             }
@@ -413,7 +439,7 @@ enum ExecCommands {
             if let code = result.exitCode { exit(code) }
             if let sig = result.signal { exit(128 + sig) }
         } catch {
-            CLIOutput.fail(error.localizedDescription, code: "wine_tool_error", json: ctx.json)
+            CLIOutput.fail(error, defaultCode: "wine_tool_error", json: ctx.json)
         }
     }
 
@@ -426,11 +452,14 @@ enum ExecCommands {
     }
 
     static func runStop(args: [String], ctx: CLIContext) {
-        let parsed = ParsedArgs(args, valueFlags: ["--app", "--prefix"], boolFlags: ["--json", "--force"])
-        let force = parsed.has("--force")
-
         do {
+            let parsed = try ParsedArgs.parse(args, valueFlags: ["--app", "--prefix"], boolFlags: ["--force"])
+            let force = parsed.has("--force")
+
             if let sessionRef = parsed.positionals.first {
+                guard parsed.positionals.count == 1 else {
+                    throw BlackwineError.invalidArgument("Unexpected extra argument: \(parsed.positionals[1])")
+                }
                 let record = try ctx.sessionStore.get(sessionID: sessionRef)
                 var stopped: [Int32] = []
                 if let pid = record.pid, pid > 0, (kill(pid, 0) == 0 || errno == EPERM) {
@@ -482,9 +511,9 @@ enum ExecCommands {
                 return
             }
 
-            CLIOutput.fail("Usage: blackwinectl stop [<session-id>|--app <id|name>|--prefix <id|shared>] [--force]", code: "usage", json: ctx.json)
+            throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) stop [<session-id>|--app <id|name>|--prefix <id|shared>] [--force]")
         } catch {
-            CLIOutput.fail(error.localizedDescription, code: "stop_error", json: ctx.json)
+            CLIOutput.fail(error, defaultCode: "stop_error", json: ctx.json)
         }
     }
 
@@ -499,75 +528,212 @@ enum ExecCommands {
     }
 
     static func runAOT(args: [String], ctx: CLIContext, forceCompile: Bool = false) async {
-        let sub = forceCompile ? "compile" : (args.first ?? "status")
-        let service = FEXAOTService()
-        if sub == "compile" {
-            guard let runtime = ctx.backend.discoverRuntime(probeVersion: false) else {
-                CLIOutput.fail("BlackWine ARM64 runtime not found.", code: "runtime_missing", json: ctx.json)
+        do {
+            let parsed = try ParsedArgs.parse(args)
+            guard parsed.positionals.count <= 1 else {
+                throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) aot [status|compile] [--json]")
             }
-            guard let prefix = ctx.prefixManager.allPrefixes.first(where: { $0.isInitialized() }) else {
-                let stats = service.cacheStats()
-                let payload = AOTPayload(state: "no_initialized_prefix", compiledCaches: stats.compiledCaches, readyCodeMaps: stats.readyCodeMaps, pendingCodeMaps: stats.pendingCodeMaps, totalBytes: stats.totalBytes)
-                CLIOutput.emit(payload, json: ctx.json) { "No initialized BlackWine environments yet." }
-                return
+            let sub = forceCompile ? "compile" : (parsed.positionals.first ?? "status")
+            guard sub == "status" || sub == "compile" else {
+                throw BlackwineError.invalidArgument("Unknown aot subcommand '\(sub)' (expected status or compile).")
             }
-            await service.runNow(prefix: prefix, runtime: runtime)
-        }
-        let stats = service.cacheStats()
-        let stateStr = "\(await service.state)"
-        let payload = AOTPayload(
-            state: stateStr,
-            compiledCaches: stats.compiledCaches,
-            readyCodeMaps: stats.readyCodeMaps,
-            pendingCodeMaps: stats.pendingCodeMaps,
-            totalBytes: stats.totalBytes
-        )
-        CLIOutput.emit(payload, json: ctx.json) {
-            "FEX AOT state: \(stateStr) · compiled=\(stats.compiledCaches) ready=\(stats.readyCodeMaps) pending=\(stats.pendingCodeMaps) size=\(CLIOutput.formatBytes(stats.totalBytes))"
+            let service = FEXAOTService()
+            if sub == "compile" {
+                guard let runtime = ctx.backend.discoverRuntime(probeVersion: false) else {
+                    throw BlackwineError.runtimeUnavailable("BlackWine ARM64 runtime not found.")
+                }
+                let prefixes = try ctx.prefixManager.loadStrict()
+                guard let prefix = prefixes.first(where: { $0.isInitialized() }) else {
+                    let stats = service.cacheStats()
+                    let payload = AOTPayload(state: "no_initialized_prefix", compiledCaches: stats.compiledCaches, readyCodeMaps: stats.readyCodeMaps, pendingCodeMaps: stats.pendingCodeMaps, totalBytes: stats.totalBytes)
+                    CLIOutput.emit(payload, json: ctx.json) { "No initialized BlackWine environments yet." }
+                    return
+                }
+                await service.runNow(prefix: prefix, runtime: runtime)
+            }
+            let stats = service.cacheStats()
+            let stateStr = "\(await service.state)"
+            let payload = AOTPayload(
+                state: stateStr,
+                compiledCaches: stats.compiledCaches,
+                readyCodeMaps: stats.readyCodeMaps,
+                pendingCodeMaps: stats.pendingCodeMaps,
+                totalBytes: stats.totalBytes
+            )
+            CLIOutput.emit(payload, json: ctx.json) {
+                "FEX AOT state: \(stateStr) · compiled=\(stats.compiledCaches) ready=\(stats.readyCodeMaps) pending=\(stats.pendingCodeMaps) size=\(CLIOutput.formatBytes(stats.totalBytes))"
+            }
+        } catch {
+            CLIOutput.fail(error, defaultCode: "aot_error", json: ctx.json)
         }
     }
 
     // MARK: - agent
 
+    struct MCPConfigPayload: Encodable {
+        struct ServerEntry: Encodable {
+            let command: String
+            let args: [String]
+        }
+        let mcpServers: [String: ServerEntry]
+        let mcpConfigJSON: String
+
+        enum CodingKeys: String, CodingKey {
+            case mcpServers
+            case mcpConfigJSON = "mcp_config_json"
+        }
+    }
+
     static func runAgent(args: [String], ctx: CLIContext) {
-        let sub = args.first ?? "status"
-        switch sub {
-        case "status":
-            let status = AgentIntegrationInstaller.status()
-            CLIOutput.emit(status, json: ctx.json) {
-                """
-                CLI bundled: \(status.bundledCLIPath ?? "not found")
-                MCP bundled: \(status.bundledMCPPath ?? "not found")
-                MCPB bundled: \(status.bundledMCPBPath ?? "not found")
-                Skill bundled: \(status.bundledSkillPath ?? "not found")
-                CLI links: \(status.installedAliasPath) & \(status.installedSymlinkPath) (installed=\(status.isInstalledOnPath ? "yes" : "no"))
-                """
+        do {
+            let parsed = try ParsedArgs.parse(args)
+            guard parsed.positionals.count <= 1 else {
+                throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) agent <status|install-cli|mcp-config> [--json]")
             }
-        case "install-cli":
-            do {
+            let sub = parsed.positionals.first ?? "status"
+            switch sub {
+            case "status":
+                let status = AgentIntegrationInstaller.status()
+                CLIOutput.emit(status, json: ctx.json) {
+                    """
+                    CLI bundled: \(status.bundledCLIPath ?? "not found")
+                    MCP bundled: \(status.bundledMCPPath ?? "not found")
+                    MCPB bundled: \(status.bundledMCPBPath ?? "not found")
+                    Skill bundled: \(status.bundledSkillPath ?? "not found")
+                    CLI links: \(status.installedAliasPath) & \(status.installedSymlinkPath) (installed=\(status.isInstalledOnPath ? "yes" : "no"))
+                    """
+                }
+            case "install-cli":
                 let link = try AgentIntegrationInstaller.installCLISymlink()
                 let status = AgentIntegrationInstaller.status()
                 CLIOutput.emit(status, json: ctx.json) {
                     "Installed 'blackwine' and 'blackwinectl' symlinks in \(link.deletingLastPathComponent().path). Ensure ~/.local/bin is in your PATH."
                 }
-            } catch {
-                CLIOutput.fail(error.localizedDescription, code: "install_error", json: ctx.json)
+            case "mcp-config":
+                let binary = AgentIntegrationInstaller.locateBinary(named: "blackwine-mcp")?.path
+                    ?? "/Applications/BlackWine.app/Contents/MacOS/blackwine-mcp"
+                let config = AgentIntegrationInstaller.mcpClientConfigJSON(mcpBinaryPath: binary)
+                let payload = MCPConfigPayload(
+                    mcpServers: ["blackwine": MCPConfigPayload.ServerEntry(command: binary, args: [])],
+                    mcpConfigJSON: config
+                )
+                CLIOutput.emit(payload, json: ctx.json) { config }
+            default:
+                throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) agent <status|install-cli|mcp-config> [--json]")
             }
-        case "mcp-config":
-            let config = AgentIntegrationInstaller.mcpClientConfigJSON()
-            if ctx.json {
-                CLIOutput.emit(["mcp_config_json": config], json: true) { config }
-            } else {
-                print(config)
+        } catch {
+            CLIOutput.fail(error, defaultCode: "agent_error", json: ctx.json)
+        }
+    }
+
+    // MARK: - Detached Supervisor (`_supervise <session-id>`)
+
+    static func runSupervisor(args: [String], ctx: CLIContext) async {
+        guard let sessionID = args.first, !sessionID.isEmpty else { exit(2) }
+        let specURL = ctx.sessionStore.sessionDirectory(for: sessionID).appendingPathComponent(".supervisor.json")
+        defer { try? FileManager.default.removeItem(at: specURL) }
+        guard let data = try? Data(contentsOf: specURL),
+              let spec = try? JSONDecoder().decode(SupervisorSpec.self, from: data) else {
+            exit(1)
+        }
+
+        let cmd = LaunchCommand(
+            executable: URL(fileURLWithPath: spec.executablePath),
+            arguments: spec.arguments,
+            environment: spec.environment,
+            workingDirectory: spec.workingDirectoryPath.map { URL(fileURLWithPath: $0) },
+            waitsForChildProcesses: spec.waitsForChildProcesses,
+            notes: spec.notes
+        )
+        let logURL = URL(fileURLWithPath: spec.logPath)
+        let metricsURL = URL(fileURLWithPath: spec.metricsPath)
+        let startedAt = Date()
+
+        let session = LaunchSession(command: cmd, logFile: logURL)
+        session.onStateChange = { state in
+            if case .running(let pid) = state, pid > 0 {
+                ctx.sessionStore.updatePID(pid, for: sessionID)
             }
-        default:
-            CLIOutput.fail("Usage: blackwinectl agent <status|install-cli|mcp-config> [--json]", code: "usage", json: ctx.json)
+        }
+
+        let prefixPath = spec.prefixPath
+        let sampler = Task.detached(priority: .utility) {
+            while !Task.isCancelled {
+                let procs = PrefixProcessInspector.processes(inPrefix: prefixPath)
+                let ram = PrefixResourceSampler.currentResidentBytes(inPrefix: prefixPath)
+                let info = ProcessInfo.processInfo
+                ctx.sessionStore.appendSample(
+                    SessionSample(
+                        elapsedSec: max(0, Date().timeIntervalSince(startedAt)),
+                        residentBytes: ram,
+                        thermalState: SessionTelemetryPayload.thermalStateName(info.thermalState),
+                        lowPowerMode: info.isLowPowerModeEnabled,
+                        onBattery: MacConditions.isRunningOnBattery(),
+                        processCount: procs.count,
+                        interactiveProcesses: procs.filter { !PrefixProcessInspector.isBackgroundService($0) }.map(\.programName)
+                    ),
+                    to: sessionID
+                )
+                try? await Task.sleep(for: .seconds(5))
+            }
+        }
+
+        do {
+            try session.start()
+        } catch {
+            sampler.cancel()
+            _ = try? ctx.sessionStore.finishSession(
+                sessionID: sessionID,
+                launchState: .failed(error.localizedDescription),
+                stopRequested: false
+            )
+            exit(1)
+        }
+
+        let finalState = await session.waitForExit()
+        sampler.cancel()
+
+        let runtime = ctx.backend.discoverRuntime(probeVersion: false)
+        let prefix = ctx.prefixManager.prefix(id: spec.prefixID)
+        if let prefix, let runtime {
+            ctx.backend.cleanupOrphanedPrefixProcessesIfIdle(prefix: prefix, runtime: runtime)
+        }
+
+        let metrics = MullionMetricsSnapshot.load(from: metricsURL)
+        let rawLogText = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+        let analysis = CrashAnalyzer.analyze(
+            logText: rawLogText,
+            launchState: finalState,
+            stopWasRequested: session.stopWasRequested
+        )
+        let info = ProcessInfo.processInfo
+        let peakRam = PrefixResourceSampler.currentResidentBytes(inPrefix: prefixPath)
+        _ = try? ctx.sessionStore.finishSession(
+            sessionID: sessionID,
+            launchState: finalState,
+            stopRequested: session.stopWasRequested,
+            peakRamBytes: peakRam,
+            thermalPeak: info.thermalState,
+            lowPowerMode: info.isLowPowerModeEnabled,
+            onBattery: MacConditions.isRunningOnBattery(),
+            metrics: metrics,
+            signals: SessionRawSignals(
+                outcomeCategory: analysis.outcome.rawValue,
+                exceptionCode: analysis.exceptionCode,
+                missingModule: analysis.missingModule,
+                crashSignature: analysis.signatureHash
+            )
+        )
+
+        if spec.runAOT, let prefix, let runtime {
+            let aot = FEXAOTService()
+            await aot.runNow(prefix: prefix, runtime: runtime, targetExecutable: URL(fileURLWithPath: spec.appExecutablePath))
         }
     }
 
     // MARK: - Session helpers
 
-    private static func spawnDetached(
+    private static func spawnDetachedSupervised(
         sessionID: String,
         origin: SessionOrigin,
         app: WindowsApp,
@@ -577,27 +743,12 @@ enum ExecCommands {
         command: LaunchCommand,
         logLevel: LogLevel,
         paths: SessionArtifactPaths,
+        runAOT: Bool,
         ctx: CLIContext
     ) throws -> ExecutionResultPayload {
         let fm = FileManager.default
-        try fm.createDirectory(at: URL(fileURLWithPath: paths.sessionDirectory, isDirectory: true), withIntermediateDirectories: true)
-        fm.createFile(atPath: paths.logPath, contents: nil)
-        let logHandle = try FileHandle(forWritingTo: URL(fileURLWithPath: paths.logPath))
-
-        let process = Process()
-        process.executableURL = command.executable
-        process.arguments = command.arguments
-        process.currentDirectoryURL = command.workingDirectory
-        var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DYLD_") && !$0.key.hasPrefix("LD_") }
-        env.merge(command.environment) { _, new in new }
-        process.environment = env
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = logHandle
-        process.standardError = logHandle
-
-        try process.run()
-        try? logHandle.close()
-        let pid = process.processIdentifier
+        let dirURL = URL(fileURLWithPath: paths.sessionDirectory, isDirectory: true)
+        try fm.createDirectory(at: dirURL, withIntermediateDirectories: true)
 
         _ = try ctx.sessionStore.beginSession(
             sessionID: sessionID,
@@ -608,17 +759,56 @@ enum ExecCommands {
             runtime: runtime,
             command: command,
             logLevel: logLevel,
-            pid: pid,
+            pid: nil,
             existingLogURL: URL(fileURLWithPath: paths.logPath)
         )
 
-        return ExecutionResultPayload(
+        let spec = SupervisorSpec(
             sessionID: sessionID,
+            executablePath: command.executable.path,
+            arguments: command.arguments,
+            environment: command.environment,
+            workingDirectoryPath: command.workingDirectory?.path,
+            waitsForChildProcesses: command.waitsForChildProcesses,
+            notes: command.notes,
+            prefixPath: prefix.path.path,
+            prefixID: prefix.id,
+            logPath: paths.logPath,
+            metricsPath: paths.metricsPath,
+            appExecutablePath: app.executableURL.path,
+            runAOT: runAOT
+        )
+        let specURL = dirURL.appendingPathComponent(".supervisor.json")
+        try JSONEncoder().encode(spec).write(to: specURL, options: .atomic)
+
+        let selfBinary = Bundle.main.executableURL?.resolvingSymlinksInPath()
+            ?? URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        let supervisor = Process()
+        supervisor.executableURL = selfBinary
+        supervisor.arguments = ["_supervise", sessionID]
+        supervisor.environment = ProcessInfo.processInfo.environment
+        supervisor.standardInput = FileHandle.nullDevice
+        supervisor.standardOutput = FileHandle.nullDevice
+        supervisor.standardError = FileHandle.nullDevice
+        try supervisor.run()
+
+        // Wait briefly for the supervisor to populate the child PID (or complete for short-lived commands).
+        let deadline = Date().addingTimeInterval(1.5)
+        var observed = try ctx.sessionStore.get(sessionID: sessionID, reconcileRunning: false)
+        while observed.pid == nil && observed.status == .running && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.03)
+            if let fresh = try? ctx.sessionStore.get(sessionID: sessionID, reconcileRunning: false) {
+                observed = fresh
+            }
+        }
+
+        return ExecutionResultPayload(
+            sessionID: observed.sessionID,
             detached: true,
-            pid: pid,
-            status: "running",
-            exitCode: nil,
-            signal: nil,
+            pid: observed.pid ?? supervisor.processIdentifier,
+            status: observed.status.rawValue,
+            exitCode: observed.exitCode,
+            signal: observed.signal,
             logPath: paths.logPath,
             metricsPath: paths.metricsPath,
             samplesPath: paths.samplesPath

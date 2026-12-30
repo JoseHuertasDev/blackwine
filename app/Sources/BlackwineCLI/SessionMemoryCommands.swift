@@ -8,13 +8,16 @@ enum SessionMemoryCommands {
 
     static func runSessions(args: [String], ctx: CLIContext) {
         guard let sub = args.first else {
-            CLIOutput.fail("Usage: blackwinectl sessions <list|get|diff|annotate|delete> ...", code: "usage", json: ctx.json)
+            CLIOutput.fail("Usage: \(CLIHelp.programName) sessions <list|get|diff|annotate|delete> ...", code: "usage", json: ctx.json)
         }
         let rest = Array(args.dropFirst())
         do {
             switch sub {
             case "list":
-                let parsed = ParsedArgs(rest, valueFlags: ["--app", "--limit"], boolFlags: ["--json", "--running", "--redact"])
+                let parsed = try ParsedArgs.parse(rest, valueFlags: ["--app", "--limit"], boolFlags: ["--running", "--redact"])
+                guard parsed.positionals.isEmpty else {
+                    throw BlackwineError.invalidArgument("Unexpected argument: \(parsed.positionals[0])")
+                }
                 var appID: UUID?
                 var appNameFilter: String?
                 if let appRef = parsed.string("--app") {
@@ -26,7 +29,7 @@ enum SessionMemoryCommands {
                         appNameFilter = appRef
                     }
                 }
-                let limit = parsed.int("--limit") ?? 25
+                let limit = try parsed.strictPositiveInt("--limit") ?? 25
                 let redact = parsed.has("--redact")
                 let records = ctx.sessionStore.list(
                     appID: appID,
@@ -46,7 +49,10 @@ enum SessionMemoryCommands {
                 }
 
             case "get":
-                let parsed = ParsedArgs(rest, boolFlags: ["--json", "--redact"])
+                let parsed = try ParsedArgs.parse(rest, boolFlags: ["--redact"])
+                guard parsed.positionals.count <= 1 else {
+                    throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) sessions get [session-id|latest] [--redact]")
+                }
                 let id = parsed.positionals.first ?? "latest"
                 let record = try ctx.sessionStore.get(sessionID: id)
                 let output = parsed.has("--redact") ? record.redacted() : record
@@ -77,9 +83,9 @@ enum SessionMemoryCommands {
                 }
 
             case "diff":
-                let parsed = ParsedArgs(rest, boolFlags: ["--json"])
-                guard parsed.positionals.count >= 2 else {
-                    CLIOutput.fail("Usage: blackwinectl sessions diff <session-a> <session-b> [--json]", code: "usage", json: ctx.json)
+                let parsed = try ParsedArgs.parse(rest)
+                guard parsed.positionals.count == 2 else {
+                    throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) sessions diff <session-a> <session-b> [--json]")
                 }
                 let diff = try ctx.sessionStore.diff(from: parsed.positionals[0], to: parsed.positionals[1])
                 CLIOutput.emit(diff, json: ctx.json) {
@@ -104,22 +110,15 @@ enum SessionMemoryCommands {
                 }
 
             case "annotate":
-                let parsed = ParsedArgs(
+                let parsed = try ParsedArgs.parse(
                     rest,
-                    valueFlags: ["--verdict", "--note", "--tag", "--author"],
-                    boolFlags: ["--json"]
+                    valueFlags: ["--verdict", "--note", "--tag", "--author"]
                 )
-                let id = parsed.positionals.first ?? "latest"
-                let verdict: SessionVerdict?
-                if let rawV = parsed.string("--verdict") {
-                    guard let parsedV = SessionVerdict(rawValue: rawV) else {
-                        let valid = SessionVerdict.allCases.map(\.rawValue).joined(separator: ", ")
-                        CLIOutput.fail("Invalid verdict '\(rawV)'. Valid: \(valid)", code: "invalid_argument", json: ctx.json)
-                    }
-                    verdict = parsedV
-                } else {
-                    verdict = nil
+                guard parsed.positionals.count <= 1 else {
+                    throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) sessions annotate [session-id|latest] [--verdict ...] [--note ...] [--tag ...]")
                 }
+                let id = parsed.positionals.first ?? "latest"
+                let verdict = try parsed.strictEnum("--verdict", as: SessionVerdict.self)
                 let updated = try ctx.sessionStore.annotate(
                     sessionID: id,
                     verdict: verdict,
@@ -132,10 +131,11 @@ enum SessionMemoryCommands {
                 }
 
             case "delete":
-                let parsed = ParsedArgs(rest, boolFlags: ["--json"])
-                guard let id = parsed.positionals.first else {
-                    CLIOutput.fail("Usage: blackwinectl sessions delete <session-id>", code: "usage", json: ctx.json)
+                let parsed = try ParsedArgs.parse(rest)
+                guard parsed.positionals.count == 1 else {
+                    throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) sessions delete <session-id>")
                 }
+                let id = parsed.positionals[0]
                 try ctx.sessionStore.delete(sessionID: id)
                 CLIOutput.emit(["deleted_session_id": id], json: ctx.json) {
                     "Deleted session \(id)."
@@ -145,19 +145,23 @@ enum SessionMemoryCommands {
                 CLIOutput.fail("Unknown sessions subcommand: \(sub)", code: "usage", json: ctx.json)
             }
         } catch {
-            CLIOutput.fail(error.localizedDescription, code: "session_error", json: ctx.json)
+            CLIOutput.fail(error, defaultCode: "session_error", json: ctx.json)
         }
     }
 
     // MARK: - logs
 
     static func runLogs(args: [String], ctx: CLIContext) {
-        let parsed = ParsedArgs(args, valueFlags: ["--tail", "--grep"], boolFlags: ["--json", "--redact"])
-        let id = parsed.positionals.first ?? "latest"
         do {
+            let parsed = try ParsedArgs.parse(args, valueFlags: ["--tail", "--grep"], boolFlags: ["--redact"])
+            guard parsed.positionals.count <= 1 else {
+                throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) logs [session-id|latest] [--tail N] [--grep PAT] [--redact]")
+            }
+            let id = parsed.positionals.first ?? "latest"
+            let tail = try parsed.strictPositiveInt("--tail") ?? 200
             let slice = try ctx.sessionStore.readLogs(
                 sessionID: id,
-                tail: parsed.int("--tail") ?? 200,
+                tail: tail,
                 grep: parsed.string("--grep"),
                 redact: parsed.has("--redact")
             )
@@ -168,7 +172,7 @@ enum SessionMemoryCommands {
                 return slice.lines.joined(separator: "\n")
             }
         } catch {
-            CLIOutput.fail(error.localizedDescription, code: "logs_error", json: ctx.json)
+            CLIOutput.fail(error, defaultCode: "logs_error", json: ctx.json)
         }
     }
 
@@ -182,9 +186,12 @@ enum SessionMemoryCommands {
     }
 
     static func runMetrics(args: [String], ctx: CLIContext) {
-        let parsed = ParsedArgs(args, boolFlags: ["--json", "--samples"])
-        let id = parsed.positionals.first ?? "latest"
         do {
+            let parsed = try ParsedArgs.parse(args, boolFlags: ["--samples"])
+            guard parsed.positionals.count <= 1 else {
+                throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) metrics [session-id|latest] [--samples]")
+            }
+            let id = parsed.positionals.first ?? "latest"
             let record = try ctx.sessionStore.get(sessionID: id)
             let liveMetrics = record.metrics ?? MullionMetricsSnapshot.load(from: URL(fileURLWithPath: record.paths.metricsPath))
             let samples = parsed.has("--samples") ? (try? ctx.sessionStore.readSamples(sessionID: record.sessionID)) : nil
@@ -214,7 +221,7 @@ enum SessionMemoryCommands {
                 return lines.joined(separator: "\n")
             }
         } catch {
-            CLIOutput.fail(error.localizedDescription, code: "metrics_error", json: ctx.json)
+            CLIOutput.fail(error, defaultCode: "metrics_error", json: ctx.json)
         }
     }
 
@@ -222,14 +229,17 @@ enum SessionMemoryCommands {
 
     static func runMemory(args: [String], ctx: CLIContext) {
         guard let sub = args.first else {
-            CLIOutput.fail("Usage: blackwinectl memory <list|search|get|add|update|delete|context> ...", code: "usage", json: ctx.json)
+            CLIOutput.fail("Usage: \(CLIHelp.programName) memory <list|search|get|add|update|delete|context> ...", code: "usage", json: ctx.json)
         }
         let rest = Array(args.dropFirst())
         do {
             switch sub {
             case "list":
-                let parsed = ParsedArgs(rest, valueFlags: ["--scope", "--kind", "--tag"], boolFlags: ["--json"])
-                let items = ctx.memoryStore.list(
+                let parsed = try ParsedArgs.parse(rest, valueFlags: ["--scope", "--kind", "--tag"])
+                guard parsed.positionals.isEmpty else {
+                    throw BlackwineError.invalidArgument("Unexpected argument: \(parsed.positionals[0])")
+                }
+                let items = try ctx.memoryStore.listStrict(
                     scope: parsed.string("--scope"),
                     kind: parsed.string("--kind"),
                     tag: parsed.string("--tag")
@@ -240,20 +250,20 @@ enum SessionMemoryCommands {
                 }
 
             case "search":
-                let parsed = ParsedArgs(rest, valueFlags: ["--scope"], boolFlags: ["--json"])
+                let parsed = try ParsedArgs.parse(rest, valueFlags: ["--scope"])
                 let query = parsed.positionals.joined(separator: " ")
-                let items = ctx.memoryStore.search(query: query, scope: parsed.string("--scope"))
+                let items = try ctx.memoryStore.searchStrict(query: query, scope: parsed.string("--scope"))
                 CLIOutput.emit(items, json: ctx.json) {
                     if items.isEmpty { return "No matching memory entries." }
                     return items.map { "[\($0.id)] (\($0.scope) · \($0.kind)) \($0.title): \($0.body)" }.joined(separator: "\n")
                 }
 
             case "get":
-                let parsed = ParsedArgs(rest, boolFlags: ["--json"])
-                guard let id = parsed.positionals.first else {
-                    CLIOutput.fail("Usage: blackwinectl memory get <id>", code: "usage", json: ctx.json)
+                let parsed = try ParsedArgs.parse(rest)
+                guard parsed.positionals.count == 1 else {
+                    throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) memory get <id>")
                 }
-                let entry = try ctx.memoryStore.get(id: id)
+                let entry = try ctx.memoryStore.get(id: parsed.positionals[0])
                 CLIOutput.emit(entry, json: ctx.json) {
                     """
                     [\(entry.id)] \(entry.title)
@@ -266,15 +276,17 @@ enum SessionMemoryCommands {
                 }
 
             case "add":
-                let parsed = ParsedArgs(
+                let parsed = try ParsedArgs.parse(
                     rest,
-                    valueFlags: ["--scope", "--kind", "--title", "--body", "--tag", "--session", "--author"],
-                    boolFlags: ["--json"]
+                    valueFlags: ["--scope", "--kind", "--title", "--body", "--tag", "--session", "--author"]
                 )
+                guard parsed.positionals.isEmpty else {
+                    throw BlackwineError.invalidArgument("Unexpected positional argument: \(parsed.positionals[0])")
+                }
                 guard let scope = parsed.string("--scope"),
                       let kind = parsed.string("--kind"),
                       let title = parsed.string("--title") else {
-                    CLIOutput.fail("Usage: blackwinectl memory add --scope <scope> --kind <kind> --title <title> --body <body> [--tag ...] [--session ...]", code: "usage", json: ctx.json)
+                    throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) memory add --scope <scope> --kind <kind> --title <title> --body <body> [--tag ...] [--session ...]")
                 }
                 let entry = try ctx.memoryStore.add(
                     scope: scope,
@@ -290,17 +302,16 @@ enum SessionMemoryCommands {
                 }
 
             case "update":
-                let parsed = ParsedArgs(
+                let parsed = try ParsedArgs.parse(
                     rest,
-                    valueFlags: ["--scope", "--kind", "--title", "--body", "--tag", "--add-session", "--author"],
-                    boolFlags: ["--json"]
+                    valueFlags: ["--scope", "--kind", "--title", "--body", "--tag", "--add-session", "--author"]
                 )
-                guard let id = parsed.positionals.first else {
-                    CLIOutput.fail("Usage: blackwinectl memory update <id> [options]", code: "usage", json: ctx.json)
+                guard parsed.positionals.count == 1 else {
+                    throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) memory update <id> [options]")
                 }
                 let tags = parsed.strings("--tag")
                 let updated = try ctx.memoryStore.update(
-                    id: id,
+                    id: parsed.positionals[0],
                     scope: parsed.string("--scope"),
                     kind: parsed.string("--kind"),
                     title: parsed.string("--title"),
@@ -314,25 +325,27 @@ enum SessionMemoryCommands {
                 }
 
             case "delete":
-                let parsed = ParsedArgs(rest, boolFlags: ["--json"])
-                guard let id = parsed.positionals.first else {
-                    CLIOutput.fail("Usage: blackwinectl memory delete <id>", code: "usage", json: ctx.json)
+                let parsed = try ParsedArgs.parse(rest)
+                guard parsed.positionals.count == 1 else {
+                    throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) memory delete <id>")
                 }
+                let id = parsed.positionals[0]
                 try ctx.memoryStore.delete(id: id)
                 CLIOutput.emit(["deleted_id": id], json: ctx.json) {
                     "Deleted memory entry \(id)."
                 }
 
             case "context":
-                let parsed = ParsedArgs(rest, valueFlags: ["--app", "--sessions"], boolFlags: ["--json"])
+                let parsed = try ParsedArgs.parse(rest, valueFlags: ["--app", "--sessions"])
                 guard let appRef = parsed.string("--app") ?? parsed.positionals.first else {
-                    CLIOutput.fail("Usage: blackwinectl memory context --app <id|name> [--sessions N] [--json]", code: "usage", json: ctx.json)
+                    throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) memory context --app <id|name> [--sessions N] [--json]")
                 }
+                let limit = try parsed.strictPositiveInt("--sessions") ?? 10
                 let app = try ctx.resolveApp(appRef)
-                let bundle = ctx.memoryStore.context(
+                let bundle = try ctx.memoryStore.contextStrict(
                     for: app,
                     sessionStore: ctx.sessionStore,
-                    sessionLimit: parsed.int("--sessions") ?? 10
+                    sessionLimit: limit
                 )
                 CLIOutput.emit(bundle, json: ctx.json) {
                     var lines: [String] = [
@@ -355,7 +368,7 @@ enum SessionMemoryCommands {
                 CLIOutput.fail("Unknown memory subcommand: \(sub)", code: "usage", json: ctx.json)
             }
         } catch {
-            CLIOutput.fail(error.localizedDescription, code: "memory_error", json: ctx.json)
+            CLIOutput.fail(error, defaultCode: "memory_error", json: ctx.json)
         }
     }
 }

@@ -5,6 +5,22 @@ import Foundation
 public enum LogRedactor {
     public static let homePath: String = FileManager.default.homeDirectoryForCurrentUser.path
 
+    private static let sensitiveEnvFragments: [String] = [
+        "TOKEN", "SECRET", "PASSWORD", "PASSWD", "API_KEY", "APIKEY",
+        "PRIVATE_KEY", "ACCESS_KEY", "AUTH", "COOKIE", "BEARER",
+        "CREDENTIAL", "SESSION_ID", "SESSION_KEY", "JWT",
+    ]
+
+    public static func isSensitiveEnvironmentKey(_ key: String) -> Bool {
+        let upper = key.uppercased()
+        if upper.hasPrefix("BLACKWINE_") || upper.hasPrefix("MULLION_") || upper.hasPrefix("DXMT_")
+            || upper.hasPrefix("FEX_") || upper.hasPrefix("WINE") || upper.hasPrefix("MTL_")
+            || upper.hasPrefix("ALLOY_") {
+            return false
+        }
+        return sensitiveEnvFragments.contains { upper.contains($0) }
+    }
+
     public static func redact(
         _ text: String,
         homePath: String = LogRedactor.homePath,
@@ -35,7 +51,7 @@ public enum LogRedactor {
         )
 
         output = replaceRegex(
-            #"(?i)(\b(?:access_token|refresh_token|id_token|client_secret|api_key|apikey|auth_code|session_id|password|passwd|secret|token|pwd)\b"?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&,;)}\]]+)"#,
+            #"(?i)(\b[A-Za-z0-9_]*(?:access_token|refresh_token|id_token|client_secret|api_key|apikey|auth_code|session_id|session_key|private_key|password|passwd|secret|token|credential|cookie|pwd)\b"?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s"'&,;)}\]]+)"#,
             in: output,
             with: "$1<redacted>"
         )

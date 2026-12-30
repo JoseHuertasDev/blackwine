@@ -201,6 +201,7 @@ enum MCPRegistry {
                     "profile": prop("string", "Performance profile: powerSaver, balanced, maximum."),
                     "prefer_metal4": prop("boolean", "Prefer Metal 4 on M4+."),
                     "metalfx": prop("boolean", "Enable MetalFX spatial swapchain upscaling."),
+                    "framegen": prop("boolean", "Store frame generation toggle on the app entry."),
                     "metal_hud": prop("boolean", "Enable Metal Performance HUD."),
                     "sync_mode": prop("string", "Sync mode: automatic, msync, off."),
                     "arguments": arrayProp("string", "Replace arguments with this list."),
@@ -219,6 +220,7 @@ enum MCPRegistry {
                 if let v = optionalString(args, "profile") { cmd += ["--profile", v] }
                 if let v = optionalBool(args, "prefer_metal4") { cmd += ["--metal4", v ? "true" : "false"] }
                 if let v = optionalBool(args, "metalfx") { cmd += ["--metalfx", v ? "true" : "false"] }
+                if let v = optionalBool(args, "framegen") { cmd += ["--framegen", v ? "true" : "false"] }
                 if let v = optionalBool(args, "metal_hud") { cmd += ["--metal-hud", v ? "true" : "false"] }
                 if let v = optionalString(args, "sync_mode") { cmd += ["--sync", v] }
                 if optionalBool(args, "clear_args") == true { cmd.append("--clear-args") }
@@ -311,6 +313,7 @@ enum MCPRegistry {
                     "app": prop("string", "Filter by app UUID or name."),
                     "running_only": prop("boolean", "Only list currently running sessions."),
                     "limit": prop("integer", "Maximum number of sessions to return (default: 25)."),
+                    "redact": prop("boolean", "Redact paths, usernames, and secret env vars (defaults to BlackWine MCP setting, true by default)."),
                 ]
             ),
             buildArgs: { args, cfg in
@@ -318,7 +321,7 @@ enum MCPRegistry {
                 if let a = optionalString(args, "app") { cmd += ["--app", a] }
                 if optionalBool(args, "running_only") == true { cmd.append("--running") }
                 if let n = optionalInt(args, "limit") { cmd += ["--limit", String(n)] }
-                if cfg.redactLogs { cmd.append("--redact") }
+                if (optionalBool(args, "redact") ?? cfg.redactLogs) { cmd.append("--redact") }
                 return cmd
             }
         ),
@@ -327,11 +330,14 @@ enum MCPRegistry {
             description: "Get the complete factual record for a session ('latest' or session_id): resolved command, effective env, runtime commits, exit status, Mullion metrics, and annotations.",
             isWrite: false, isDestructive: false, isIdempotent: true,
             inputSchema: schema(
-                properties: ["session_id": prop("string", "Session ID or 'latest' (default: latest).")]
+                properties: [
+                    "session_id": prop("string", "Session ID or 'latest' (default: latest)."),
+                    "redact": prop("boolean", "Redact paths, usernames, and secret env vars (defaults to BlackWine MCP setting, true by default)."),
+                ]
             ),
             buildArgs: { args, cfg in
                 var cmd = ["sessions", "get", optionalString(args, "session_id") ?? "latest"]
-                if cfg.redactLogs { cmd.append("--redact") }
+                if (optionalBool(args, "redact") ?? cfg.redactLogs) { cmd.append("--redact") }
                 return cmd
             }
         ),
@@ -382,13 +388,14 @@ enum MCPRegistry {
                     "session_id": prop("string", "Session ID or 'latest' (default: latest)."),
                     "tail": prop("integer", "Number of trailing lines to return (default: 200)."),
                     "grep": prop("string", "Case-insensitive substring filter."),
+                    "redact": prop("boolean", "Redact paths, usernames, and secret tokens (defaults to BlackWine MCP setting, true by default)."),
                 ]
             ),
             buildArgs: { args, cfg in
                 var cmd = ["logs", optionalString(args, "session_id") ?? "latest"]
                 if let n = optionalInt(args, "tail") { cmd += ["--tail", String(n)] }
                 if let g = optionalString(args, "grep") { cmd += ["--grep", g] }
-                if cfg.redactLogs { cmd.append("--redact") }
+                if (optionalBool(args, "redact") ?? cfg.redactLogs) { cmd.append("--redact") }
                 return cmd
             }
         ),
@@ -663,6 +670,63 @@ enum MCPRegistry {
             buildArgs: { _, _ in ["aot", "compile"] }
         ),
     ]
+
+    // MARK: - Strict Schema Validation
+
+    static func validateArguments(_ args: [String: Any], against schema: [String: Any], toolName: String) throws {
+        let props = (schema["properties"] as? [String: [String: Any]]) ?? [:]
+        let allowed = Set(props.keys)
+        let extra = Set(args.keys).subtracting(allowed)
+        if !extra.isEmpty {
+            throw MCPValidationError.invalidParameter(
+                extra.sorted().joined(separator: ", "),
+                "Unknown parameter(s) for \(toolName)."
+            )
+        }
+        if let required = schema["required"] as? [String] {
+            for key in required where args[key] == nil || args[key] is NSNull {
+                throw MCPValidationError.missingParameter(key)
+            }
+        }
+        for (key, value) in args {
+            guard let spec = props[key], let expectedType = spec["type"] as? String else { continue }
+            switch expectedType {
+            case "string":
+                guard value is String else {
+                    throw MCPValidationError.invalidParameter(key, "Expected string.")
+                }
+            case "boolean":
+                guard isJSONBoolean(value) else {
+                    throw MCPValidationError.invalidParameter(key, "Expected boolean.")
+                }
+            case "integer":
+                guard isJSONInteger(value) else {
+                    throw MCPValidationError.invalidParameter(key, "Expected integer.")
+                }
+            case "array":
+                guard let arr = value as? [Any], arr.allSatisfy({ $0 is String }) else {
+                    throw MCPValidationError.invalidParameter(key, "Expected array of strings.")
+                }
+            case "object":
+                guard let dict = value as? [String: Any], dict.values.allSatisfy({ $0 is String }) else {
+                    throw MCPValidationError.invalidParameter(key, "Expected object mapping strings to strings.")
+                }
+            default:
+                break
+            }
+        }
+    }
+
+    private static func isJSONBoolean(_ value: Any) -> Bool {
+        guard let num = value as? NSNumber else { return false }
+        return CFGetTypeID(num) == CFBooleanGetTypeID()
+    }
+
+    private static func isJSONInteger(_ value: Any) -> Bool {
+        guard let num = value as? NSNumber, !isJSONBoolean(value) else { return false }
+        let dbl = num.doubleValue
+        return dbl.isFinite && dbl.rounded() == dbl
+    }
 
     // MARK: - Schema & parameter helpers
 

@@ -515,6 +515,170 @@ struct AgentPlatformTests {
         #expect(helpText.contains("blackwine: Native ARM64 CLI"))
         #expect(helpText.contains("blackwine <command> --help"))
     }
+
+    @Test("QA regression: strict flags, corrupt JSON preservation, secret env redaction, --json boundary, and MCP types")
+    func qaHardeningRegressions() throws {
+        let testBundleURL = Bundle(for: BundleFinder.self).bundleURL
+        let binDir = testBundleURL.deletingLastPathComponent()
+        let cliURL = binDir.appendingPathComponent("blackwinectl")
+        let mcpURL = binDir.appendingPathComponent("blackwine-mcp")
+        guard FileManager.default.isExecutableFile(atPath: cliURL.path),
+              FileManager.default.isExecutableFile(atPath: mcpURL.path) else {
+            return
+        }
+
+        let rootDir = try makeTempDir("qa-regress")
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+        let dataDir = rootDir.appendingPathComponent("data", isDirectory: true)
+        let cacheDir = rootDir.appendingPathComponent("cache", isDirectory: true)
+        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
+
+        func runCLI(_ args: [String], data: URL = dataDir, cwd: URL = rootDir) throws -> (status: Int32, raw: String, json: [String: Any]) {
+            let p = Process()
+            p.executableURL = cliURL
+            p.arguments = args
+            p.currentDirectoryURL = cwd
+            var env = ProcessInfo.processInfo.environment
+            env["BLACKWINE_DATA_DIR"] = data.path
+            env["BLACKWINE_CACHE_DIR"] = cacheDir.path
+            p.environment = env
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = Pipe()
+            try p.run()
+            p.waitUntilExit()
+            let raw = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            let parsed = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
+            return (p.terminationStatus, raw, parsed)
+        }
+
+        // 1. Corrupt JSON is never treated as empty or overwritten.
+        let corruptDir = rootDir.appendingPathComponent("corrupt", isDirectory: true)
+        try FileManager.default.createDirectory(at: corruptDir.appendingPathComponent("Memory"), withIntermediateDirectories: true)
+        let broken = "{broken"
+        let libFile = corruptDir.appendingPathComponent("library.json")
+        let prefFile = corruptDir.appendingPathComponent("prefixes.json")
+        let memFile = corruptDir.appendingPathComponent("Memory/entries.json")
+        try Data(broken.utf8).write(to: libFile)
+        try Data(broken.utf8).write(to: prefFile)
+        try Data(broken.utf8).write(to: memFile)
+
+        #expect(try runCLI(["apps", "list", "--json"], data: corruptDir).status != 0)
+        #expect(try runCLI(["prefixes", "list", "--json"], data: corruptDir).status != 0)
+        #expect(try runCLI(["memory", "list", "--json"], data: corruptDir).status != 0)
+        #expect(try runCLI(["memory", "add", "--scope", "global", "--kind", "fact", "--title", "x", "--body", "y", "--json"], data: corruptDir).status != 0)
+        #expect((try String(contentsOf: memFile, encoding: .utf8)) == broken)
+        #expect((try String(contentsOf: libFile, encoding: .utf8)) == broken)
+
+        // 2. Reject nonexistent file on `inspect` and plain text renamed `.exe` on `apps add`.
+        let fakeExe = rootDir.appendingPathComponent("not-a-pe.exe")
+        try Data("just plain text".utf8).write(to: fakeExe)
+        let inspectMissing = try runCLI(["inspect", rootDir.appendingPathComponent("missing.exe").path, "--json"])
+        #expect(inspectMissing.status != 0)
+        let addFake = try runCLI(["apps", "add", fakeExe.path, "--json"])
+        #expect(addFake.status != 0)
+
+        // 3. Valid PE + strict flag & value rejection (including --dry-rnu typo!).
+        let realPE = rootDir.appendingPathComponent("valid.exe")
+        try writeMinimalPE64(to: realPE)
+        let badKind = try runCLI(["apps", "add", realPE.path, "--kind", "other", "--json"])
+        #expect(badKind.status != 0)
+
+        let added = try runCLI(["apps", "add", realPE.path, "--name", "ValidPE", "--json"])
+        #expect(added.status == 0)
+        let appID = ((added.json["data"] as? [String: Any])?["id"] as? String) ?? ""
+        #expect(!appID.isEmpty)
+
+        #expect(try runCLI(["apps", "update", appID, "--framegen", "maybe", "--json"]).status != 0)
+        #expect(try runCLI(["apps", "update", appID, "--profile", "bogus", "--json"]).status != 0)
+        #expect(try runCLI(["launch", appID, "--dry-rnu", "--json"]).status != 0)
+        #expect(try runCLI(["sessions", "list", "--limit", "-1", "--json"]).status != 0)
+        #expect(try runCLI(["sessions", "list", "--limit", "0", "--json"]).status != 0)
+        #expect(try runCLI(["sessions", "list", "--limit", "typo", "--json"]).status != 0)
+
+        // 4. `write-notices --help` does not create a `--help` file; leading `--json --version` works.
+        let wnHelp = try runCLI(["write-notices", "--help"], cwd: rootDir)
+        #expect(wnHelp.status == 0)
+        #expect(!FileManager.default.fileExists(atPath: rootDir.appendingPathComponent("--help").path))
+        let ver = try runCLI(["--json", "--version"])
+        #expect(ver.status == 0)
+        #expect((ver.json["ok"] as? Bool) == true)
+
+        // 5. `BLACKWINE_CACHE_DIR` isolates caches status.
+        let caches = try runCLI(["caches", "status", "--json"])
+        #expect(caches.status == 0)
+        let fexDir = ((caches.json["data"] as? [String: Any])?["fexCacheDirectory"] as? String) ?? ""
+        #expect(fexDir.hasPrefix(cacheDir.path))
+
+        // 6. Secret env var redaction in `SessionRecord.redacted()` and `LogRedactor`.
+        let fakeRuntime = try makeFakeRuntime(in: rootDir.appendingPathComponent("rt", isDirectory: true))
+        let prefix = WinePrefix(name: "Windows", path: dataDir.appendingPathComponent("Prefixes/win"))
+        let app = WindowsApp(name: "SecretTest", kind: .game, folder: rootDir, executableRelativePath: "valid.exe")
+        let cmd = LaunchCommand(
+            executable: fakeRuntime.wineBinary,
+            arguments: ["start", "/wait", "/unix", realPE.path],
+            environment: ["QA_API_TOKEN": "super_secret_98765", "MULLION_LOG_LEVEL": "info"]
+        )
+        let sStore = SessionStore(supportDirectory: dataDir)
+        let rec = try sStore.beginSession(
+            sessionID: "20261229-220000-secret-1",
+            origin: .cli,
+            app: app,
+            peArch: "x86-64",
+            prefix: prefix,
+            runtime: fakeRuntime,
+            command: cmd,
+            logLevel: .standard
+        )
+        let gotRedacted = try runCLI(["sessions", "get", rec.sessionID, "--redact", "--json"])
+        #expect(gotRedacted.status == 0)
+        #expect(!gotRedacted.raw.contains("super_secret_98765"))
+        let redactedLine = LogRedactor.redact("QA_API_TOKEN=super_secret_98765")
+        #expect(!redactedLine.contains("super_secret_98765"))
+
+        // 7. MCP strict boolean validation & structuredContent.
+        let p = Process()
+        p.executableURL = mcpURL
+        p.arguments = ["--cli", cliURL.path, "--allow-writes"]
+        var env = ProcessInfo.processInfo.environment
+        env["BLACKWINE_DATA_DIR"] = dataDir.path
+        env["BLACKWINE_CACHE_DIR"] = cacheDir.path
+        p.environment = env
+        let inPipe = Pipe()
+        let outPipe = Pipe()
+        p.standardInput = inPipe
+        p.standardOutput = outPipe
+        p.standardError = Pipe()
+        try p.run()
+
+        let reqs: [[String: Any]] = [
+            ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "bw_apps_update", "arguments": ["app": appID, "framegen": "maybe"]]],
+            ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "bw_apps_update", "arguments": ["app": appID, "framegen": true]]],
+            ["jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": ["name": "bw_sessions_get", "arguments": ["session_id": rec.sessionID, "redact": true]]],
+        ]
+        for r in reqs {
+            var line = try JSONSerialization.data(withJSONObject: r)
+            line.append(0x0A)
+            inPipe.fileHandleForWriting.write(line)
+        }
+        try? inPipe.fileHandleForWriting.close()
+        p.waitUntilExit()
+        let mcpOut = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let resps = mcpOut.split(whereSeparator: \.isNewline).compactMap {
+            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
+        }
+        #expect(resps.count == 3)
+        // "maybe" rejected for boolean schema
+        #expect(((resps[0]["result"] as? [String: Any])?["isError"] as? Bool) == true)
+        // true accepted & structuredContent populated
+        let okUpdate = resps[1]["result"] as? [String: Any]
+        #expect((okUpdate?["isError"] as? Bool) == false)
+        #expect((okUpdate?["structuredContent"] as? [String: Any])?["ok"] as? Bool == true)
+        // redacted session does not leak QA_API_TOKEN
+        let secRespText = ((((resps[2]["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first)?["text"] as? String) ?? ""
+        #expect(!secRespText.contains("super_secret_98765"))
+    }
 }
 
 private final class BundleFinder {}

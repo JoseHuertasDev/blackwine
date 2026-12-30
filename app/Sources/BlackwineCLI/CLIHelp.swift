@@ -58,6 +58,7 @@ enum CLIHelp {
 
         Agent Integration & Utilities:
           \(p) agent <status|install-cli|mcp-config> Link CLI to ~/.local/bin or print MCP config
+          \(p) version | --version              Print BlackWine version and build number
           \(p) write-notices <out.md> [--lang en|es] Write open-source license notices
           \(p) extract-icon <file.exe> <out.icns>    Extract PE icon to .icns
         """
@@ -323,6 +324,28 @@ enum CLIHelp {
 
             Inspect bundled CLI/MCP/MCPB/Skill paths, symlink 'blackwine' and 'blackwinectl'
             into ~/.local/bin, or print ready-to-paste MCP client JSON config.
+            """
+
+        case "version", "--version", "-v":
+            return """
+            Usage: \(p) version [--json]
+                   \(p) --version [--json]
+
+            Print BlackWine app version, build number, and runtime provenance.
+            """
+
+        case "write-notices":
+            return """
+            Usage: \(p) write-notices <output.md> [--lang en|es] [--json]
+
+            Write BlackWine's open-source license and attribution notices to a Markdown file.
+            """
+
+        case "extract-icon":
+            return """
+            Usage: \(p) extract-icon <file.exe> <output.icns> [--json]
+
+            Extract the embedded PE icon from a Windows executable into a macOS .icns file.
             """
 
         default:

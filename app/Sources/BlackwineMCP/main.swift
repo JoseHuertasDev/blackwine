@@ -190,22 +190,9 @@ struct BlackwineMCPServer {
             }
 
             let toolArgs = (params["arguments"] as? [String: Any]) ?? [:]
-            // Validate no unknown keys were passed.
-            if let props = spec.inputSchema["properties"] as? [String: Any] {
-                let allowed = Set(props.keys)
-                let extra = Set(toolArgs.keys).subtracting(allowed)
-                if !extra.isEmpty {
-                    sendToolResult(
-                        id: reqID,
-                        text: "Unknown parameter(s) for \(name): \(extra.sorted().joined(separator: ", "))",
-                        isError: true
-                    )
-                    return
-                }
-            }
-
             let cliArgs: [String]
             do {
+                try MCPRegistry.validateArguments(toolArgs, against: spec.inputSchema, toolName: name)
                 cliArgs = try spec.buildArgs(toolArgs, config)
             } catch {
                 sendToolResult(id: reqID, text: error.localizedDescription, isError: true)
@@ -224,12 +211,17 @@ struct BlackwineMCPServer {
     }
 
     private static func sendToolResult(id: Any, text: String, isError: Bool) {
-        sendResult(id: id, result: [
+        var result: [String: Any] = [
             "content": [
                 ["type": "text", "text": text]
             ],
             "isError": isError,
-        ])
+        ]
+        if let data = text.data(using: .utf8),
+           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            result["structuredContent"] = parsed
+        }
+        sendResult(id: id, result: result)
     }
 
     private static func sendResult(id: Any, result: [String: Any]) {

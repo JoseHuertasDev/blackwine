@@ -80,8 +80,20 @@ public struct MemoryStore: Sendable {
         store.load(default: Document()).entries.sorted { $0.updatedAt > $1.updatedAt }
     }
 
+    public func allEntriesStrict() throws -> [MemoryEntry] {
+        try store.loadStrict(default: Document()).entries.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
     public func list(scope: String? = nil, kind: String? = nil, tag: String? = nil) -> [MemoryEntry] {
-        allEntries().filter { entry in
+        filterEntries(allEntries(), scope: scope, kind: kind, tag: tag)
+    }
+
+    public func listStrict(scope: String? = nil, kind: String? = nil, tag: String? = nil) throws -> [MemoryEntry] {
+        filterEntries(try allEntriesStrict(), scope: scope, kind: kind, tag: tag)
+    }
+
+    private func filterEntries(_ entries: [MemoryEntry], scope: String?, kind: String?, tag: String?) -> [MemoryEntry] {
+        entries.filter { entry in
             if let scope, !scope.isEmpty, entry.scope.caseInsensitiveCompare(scope) != .orderedSame {
                 return false
             }
@@ -96,10 +108,18 @@ public struct MemoryStore: Sendable {
     }
 
     public func search(query: String, scope: String? = nil) -> [MemoryEntry] {
+        filterSearch(list(scope: scope), query: query)
+    }
+
+    public func searchStrict(query: String, scope: String? = nil) throws -> [MemoryEntry] {
+        filterSearch(try listStrict(scope: scope), query: query)
+    }
+
+    private func filterSearch(_ entries: [MemoryEntry], query: String) -> [MemoryEntry] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return list(scope: scope) }
+        guard !trimmed.isEmpty else { return entries }
         let tokens = trimmed.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-        return list(scope: scope).filter { entry in
+        return entries.filter { entry in
             let haystack = ([entry.title, entry.body, entry.scope, entry.kind] + entry.tags + entry.sessionIDs)
                 .joined(separator: " ")
                 .lowercased()
@@ -108,8 +128,8 @@ public struct MemoryStore: Sendable {
     }
 
     public func get(id: String) throws -> MemoryEntry {
-        guard let match = allEntries().first(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame }) else {
-            throw BlackwineError.persistenceFailed("Memory entry not found: \(id)")
+        guard let match = try allEntriesStrict().first(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame }) else {
+            throw BlackwineError.notFound("Memory entry not found: \(id)")
         }
         return match
     }
@@ -128,7 +148,7 @@ public struct MemoryStore: Sendable {
         let cleanKind = kind.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanScope.isEmpty, !cleanKind.isEmpty, !cleanTitle.isEmpty else {
-            throw BlackwineError.persistenceFailed("Memory entry requires non-empty scope, kind, and title.")
+            throw BlackwineError.invalidArgument("Memory entry requires non-empty scope, kind, and title.")
         }
         let now = Date()
         let entry = MemoryEntry(
@@ -163,7 +183,7 @@ public struct MemoryStore: Sendable {
         var result: MemoryEntry?
         _ = try store.updateLocked(default: Document()) { doc in
             guard let idx = doc.entries.firstIndex(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame }) else {
-                throw BlackwineError.persistenceFailed("Memory entry not found: \(id)")
+                throw BlackwineError.notFound("Memory entry not found: \(id)")
             }
             var entry = doc.entries[idx]
             if let scope, !scope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -196,7 +216,7 @@ public struct MemoryStore: Sendable {
             let before = doc.entries.count
             doc.entries.removeAll { $0.id.caseInsensitiveCompare(id) == .orderedSame }
             guard doc.entries.count != before else {
-                throw BlackwineError.persistenceFailed("Memory entry not found: \(id)")
+                throw BlackwineError.notFound("Memory entry not found: \(id)")
             }
         }
         StoreChangeNotifier.post(.memory, supportDirectory: supportDirectory)
@@ -209,9 +229,25 @@ public struct MemoryStore: Sendable {
         sessionStore: SessionStore,
         sessionLimit: Int = 10
     ) -> AppMemoryContext {
+        buildContext(for: app, all: allEntries(), sessionStore: sessionStore, sessionLimit: sessionLimit)
+    }
+
+    public func contextStrict(
+        for app: WindowsApp,
+        sessionStore: SessionStore,
+        sessionLimit: Int = 10
+    ) throws -> AppMemoryContext {
+        buildContext(for: app, all: try allEntriesStrict(), sessionStore: sessionStore, sessionLimit: sessionLimit)
+    }
+
+    private func buildContext(
+        for app: WindowsApp,
+        all: [MemoryEntry],
+        sessionStore: SessionStore,
+        sessionLimit: Int
+    ) -> AppMemoryContext {
         let appKey = Self.appScope(for: app.id)
         let gameKey = Self.gameScope(for: app.name)
-        let all = allEntries()
         let appMemories = all.filter {
             $0.scope.caseInsensitiveCompare(appKey) == .orderedSame
                 || $0.scope.caseInsensitiveCompare(gameKey) == .orderedSame

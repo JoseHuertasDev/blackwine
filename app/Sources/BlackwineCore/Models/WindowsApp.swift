@@ -264,7 +264,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         #if STEAM_LAB
         supportDirectory.appendingPathComponent("Caches", isDirectory: true)
         #else
-        (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        if let custom = ProcessInfo.processInfo.environment["BLACKWINE_CACHE_DIR"], custom.hasPrefix("/") {
+            return URL(fileURLWithPath: custom, isDirectory: true)
+        }
+        return (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory()))
             .appendingPathComponent("blackwine", isDirectory: true)
         #endif
@@ -294,6 +297,23 @@ public struct JSONFileStore<Value: Codable & Sendable>: Sendable {
         return (try? decoder.decode(Value.self, from: data)) ?? fallback
     }
 
+    /// Reads and decodes `fileURL` strictly. Returns `fallback` only when the file does not exist;
+    /// throws `BlackwineError.persistenceFailed` if the file exists but cannot be read or decoded,
+    /// so corrupt JSON is never mistaken for an empty store or silently overwritten.
+    public func loadStrict(default fallback: Value) throws -> Value {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return fallback }
+        do {
+            let data = try Data(contentsOf: fileURL)
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return try decoder.decode(Value.self, from: data)
+        } catch {
+            throw BlackwineError.persistenceFailed(
+                "Malformed or unreadable \(fileURL.lastPathComponent): \(error.localizedDescription)"
+            )
+        }
+    }
+
     public func save(_ value: Value) throws {
         let fm = FileManager.default
         let dir = fileURL.deletingLastPathComponent()
@@ -311,7 +331,7 @@ public struct JSONFileStore<Value: Codable & Sendable>: Sendable {
 
     public func updateLocked(default fallback: Value, _ mutate: (inout Value) throws -> Void) throws -> Value {
         try CoordinatedFileLock.withExclusiveLock(on: fileURL) {
-            var current = load(default: fallback)
+            var current = try loadStrict(default: fallback)
             try mutate(&current)
             try save(current)
             return current

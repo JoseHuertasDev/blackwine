@@ -7,22 +7,29 @@ enum ReadCommands {
     // MARK: - explain
 
     static func runExplain(args: [String], ctx: CLIContext) {
-        let parsed = ParsedArgs(args, boolFlags: ["--json", "--help", "-h"])
-        let topicRaw = parsed.positionals.first?.lowercased() ?? "all"
-        guard let topic = BlackwineArchitecture.Topic(rawValue: topicRaw) else {
-            let valid = BlackwineArchitecture.Topic.allCases.map(\.rawValue).joined(separator: ", ")
-            CLIOutput.fail("Unknown explain topic '\(topicRaw)'. Valid topics: \(valid)", code: "invalid_argument", json: ctx.json)
-        }
-        let runtime = ctx.backend.discoverRuntime(probeVersion: false)
-        let doc = BlackwineArchitecture.build(
-            topic: topic,
-            supportDirectory: ctx.supportDirectory,
-            cachesDirectory: AppSettings.cachesDirectory,
-            shortcutsDirectory: AppSettings.shortcutsDirectory,
-            runtime: runtime
-        )
-        CLIOutput.emit(doc, json: ctx.json) {
-            BlackwineArchitecture.renderMarkdown(doc, topic: topic)
+        do {
+            let parsed = try ParsedArgs.parse(args)
+            guard parsed.positionals.count <= 1 else {
+                throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) explain [topic]")
+            }
+            let topicRaw = parsed.positionals.first?.lowercased() ?? "all"
+            guard let topic = BlackwineArchitecture.Topic(rawValue: topicRaw) else {
+                let valid = BlackwineArchitecture.Topic.allCases.map(\.rawValue).joined(separator: ", ")
+                throw BlackwineError.invalidArgument("Unknown explain topic '\(topicRaw)'. Valid topics: \(valid)")
+            }
+            let runtime = ctx.backend.discoverRuntime(probeVersion: false)
+            let doc = BlackwineArchitecture.build(
+                topic: topic,
+                supportDirectory: ctx.supportDirectory,
+                cachesDirectory: AppSettings.cachesDirectory,
+                shortcutsDirectory: AppSettings.shortcutsDirectory,
+                runtime: runtime
+            )
+            CLIOutput.emit(doc, json: ctx.json) {
+                BlackwineArchitecture.renderMarkdown(doc, topic: topic)
+            }
+        } catch {
+            CLIOutput.fail(error, json: ctx.json)
         }
     }
 
@@ -40,7 +47,16 @@ enum ReadCommands {
     }
 
     static func runRuntime(args: [String], ctx: CLIContext, defaultProbe: Bool) {
-        let parsed = ParsedArgs(args, boolFlags: ["--json", "--probe", "--no-probe"])
+        let parsed: ParsedArgs
+        do {
+            parsed = try ParsedArgs.parse(args, boolFlags: ["--probe", "--no-probe"])
+            guard parsed.positionals.isEmpty else {
+                throw BlackwineError.invalidArgument("Unexpected argument: \(parsed.positionals[0])")
+            }
+        } catch {
+            CLIOutput.fail(error, json: ctx.json)
+        }
+
         let shouldProbe = parsed.has("--no-probe") ? false : (parsed.has("--probe") || defaultProbe)
         let rt = ctx.backend.discoverRuntime(probeVersion: false)
         let provenance = BlackwineArchitecture.resolveProvenance(runtime: rt)
@@ -130,7 +146,16 @@ enum ReadCommands {
         let items: [Item]
     }
 
-    static func runSystem(ctx: CLIContext, exitOnBlocked: Bool) {
+    static func runSystem(args: [String], ctx: CLIContext, exitOnBlocked: Bool) {
+        do {
+            let parsed = try ParsedArgs.parse(args)
+            guard parsed.positionals.isEmpty else {
+                throw BlackwineError.invalidArgument("Unexpected argument: \(parsed.positionals[0])")
+            }
+        } catch {
+            CLIOutput.fail(error, json: ctx.json)
+        }
+
         let report = SystemRequirements.current()
         let info = ProcessInfo.processInfo
         let silicon = AppleSiliconGeneration.current
@@ -217,15 +242,19 @@ enum ReadCommands {
 
     static func runApps(args: [String], ctx: CLIContext) {
         guard let sub = args.first else {
-            CLIOutput.fail("Usage: blackwinectl apps <list|get|add|update|remove> ...", code: "usage", json: ctx.json)
+            CLIOutput.fail("Usage: \(CLIHelp.programName) apps <list|get|add|update|remove> ...", code: "usage", json: ctx.json)
         }
         let rest = Array(args.dropFirst())
         do {
             switch sub {
             case "list":
-                let parsed = ParsedArgs(rest, boolFlags: ["--json", "--managed-only", "--stores-only"])
-                let saved = ctx.library.apps
-                let discovered = StoreLibraryScanner.scan(prefixes: ctx.prefixManager.allPrefixes).map { $0.asWindowsApp() }
+                let parsed = try ParsedArgs.parse(rest, boolFlags: ["--managed-only", "--stores-only"])
+                guard parsed.positionals.isEmpty else {
+                    throw BlackwineError.invalidArgument("Unexpected argument: \(parsed.positionals[0])")
+                }
+                let saved = try ctx.library.loadStrict()
+                let prefixes = try ctx.prefixManager.loadStrict()
+                let discovered = StoreLibraryScanner.scan(prefixes: prefixes).map { $0.asWindowsApp() }
                 let combined: [WindowsApp]
                 if parsed.has("--managed-only") {
                     combined = saved
@@ -243,11 +272,11 @@ enum ReadCommands {
                 }
 
             case "get":
-                let parsed = ParsedArgs(rest, boolFlags: ["--json"])
-                guard let ref = parsed.positionals.first else {
-                    CLIOutput.fail("Usage: blackwinectl apps get <app-id|name>", code: "usage", json: ctx.json)
+                let parsed = try ParsedArgs.parse(rest)
+                guard parsed.positionals.count == 1 else {
+                    throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) apps get <app-id|name>")
                 }
-                let app = try ctx.resolveApp(ref)
+                let app = try ctx.resolveApp(parsed.positionals[0])
                 let item = AppListItem.from(app)
                 CLIOutput.emit(item, json: ctx.json) {
                     """
@@ -259,28 +288,34 @@ enum ReadCommands {
                     PrefixID: \(item.prefixID?.uuidString ?? "(shared default)")
                     Arguments: \(item.arguments.isEmpty ? "(none)" : item.arguments.joined(separator: " "))
                     Environment: \(item.environment.isEmpty ? "(none)" : item.environment.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: ", "))
-                    Graphics: profile=\(item.graphics.profile.rawValue) metal4=\(item.graphics.preferMetal4) metalfx=\(item.graphics.metalFXUpscaling) hud=\(item.graphics.metalHUD) sync=\(item.graphics.syncMode.rawValue)
+                    Graphics: profile=\(item.graphics.profile.rawValue) metal4=\(item.graphics.preferMetal4) metalfx=\(item.graphics.metalFXUpscaling) framegen=\(item.graphics.frameGeneration) hud=\(item.graphics.metalHUD) sync=\(item.graphics.syncMode.rawValue)
                     """
                 }
 
             case "add":
-                let parsed = ParsedArgs(
+                let parsed = try ParsedArgs.parse(
                     rest,
-                    valueFlags: ["--name", "--kind", "--prefix", "--cwd", "--arg", "--env", "--notes"],
-                    boolFlags: ["--json"]
+                    valueFlags: ["--name", "--kind", "--prefix", "--cwd", "--arg", "--env", "--notes"]
                 )
-                guard let rawExe = parsed.positionals.first else {
-                    CLIOutput.fail("Usage: blackwinectl apps add <exe-path> [--name ...] [--kind game|application] [--prefix <id|shared>] [--cwd ...] [--arg ...] [--env K=V]", code: "usage", json: ctx.json)
+                guard parsed.positionals.count == 1 else {
+                    throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) apps add <exe-path> [--name ...] [--kind game|application] [--prefix <id|shared>] [--cwd ...] [--arg ...] [--env K=V]")
                 }
-                let exeURL = URL(fileURLWithPath: rawExe).standardizedFileURL
+                let exeURL = URL(fileURLWithPath: parsed.positionals[0]).standardizedFileURL
                 guard FileManager.default.fileExists(atPath: exeURL.path) else {
                     throw BlackwineError.executableNotFound(path: exeURL.path)
                 }
-                let runtime = ctx.backend.discoverRuntime(probeVersion: false)
-                let prefix = try ctx.resolvePrefix(parsed.string("--prefix"), runtimeID: runtime?.id, createSharedIfMissing: true)
+                let pe = try PEInspector.inspect(exeURL)
+                guard !pe.isDLL else {
+                    throw BlackwineError.notAWindowsExecutable(path: exeURL.lastPathComponent)
+                }
+                guard pe.machine.isSupportedByBlackwine else {
+                    throw BlackwineError.unsupportedExecutableArchitecture(pe.machine.rawValue)
+                }
+                let kind = try parsed.strictEnum("--kind", as: AppKind.self) ?? .game
                 let envMap = try CLIOutput.parseEnvAssignments(parsed.strings("--env"))
                 try WineBackend.validateUserEnvironment(envMap)
-                let kind = parsed.string("--kind").flatMap(AppKind.init(rawValue:)) ?? .game
+                let runtime = ctx.backend.discoverRuntime(probeVersion: false)
+                let prefix = try ctx.resolvePrefix(parsed.string("--prefix"), runtimeID: runtime?.id, createSharedIfMissing: true)
                 let name = parsed.string("--name") ?? WindowsEntryClassifier.suggestedName(for: exeURL)
                 let cwd = parsed.string("--cwd").map { URL(fileURLWithPath: $0).standardizedFileURL }
                 let app = WindowsApp(
@@ -302,25 +337,37 @@ enum ReadCommands {
                 }
 
             case "update":
-                let parsed = ParsedArgs(
+                let parsed = try ParsedArgs.parse(
                     rest,
                     valueFlags: [
                         "--name", "--kind", "--exe", "--cwd", "--prefix", "--notes",
                         "--profile", "--metal4", "--metalfx", "--framegen", "--metal-hud", "--sync",
                         "--set-env", "--unset-env", "--arg",
                     ],
-                    boolFlags: ["--json", "--clear-args", "--clear-env"]
+                    boolFlags: ["--clear-args", "--clear-env"]
                 )
-                guard let ref = parsed.positionals.first else {
-                    CLIOutput.fail("Usage: blackwinectl apps update <app-id|name> [options]", code: "usage", json: ctx.json)
+                guard parsed.positionals.count == 1 else {
+                    throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) apps update <app-id|name> [options]")
                 }
-                var app = try ctx.resolveApp(ref, includeStores: false)
-                if let name = parsed.string("--name"), !name.isEmpty { app.name = name }
-                if let kindRaw = parsed.string("--kind"), let kind = AppKind(rawValue: kindRaw) { app.kind = kind }
+                var app = try ctx.resolveApp(parsed.positionals[0], includeStores: false)
+                if let name = parsed.string("--name") {
+                    guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw BlackwineError.invalidArgument("--name cannot be empty.")
+                    }
+                    app.name = name
+                }
+                if let kind = try parsed.strictEnum("--kind", as: AppKind.self) { app.kind = kind }
                 if let exeRaw = parsed.string("--exe") {
                     let exeURL = URL(fileURLWithPath: exeRaw).standardizedFileURL
                     guard FileManager.default.fileExists(atPath: exeURL.path) else {
                         throw BlackwineError.executableNotFound(path: exeURL.path)
+                    }
+                    let pe = try PEInspector.inspect(exeURL)
+                    guard !pe.isDLL else {
+                        throw BlackwineError.notAWindowsExecutable(path: exeURL.lastPathComponent)
+                    }
+                    guard pe.machine.isSupportedByBlackwine else {
+                        throw BlackwineError.unsupportedExecutableArchitecture(pe.machine.rawValue)
                     }
                     app.folder = exeURL.deletingLastPathComponent()
                     app.executableRelativePath = exeURL.lastPathComponent
@@ -333,14 +380,14 @@ enum ReadCommands {
                     app.prefixID = prefix.id
                 }
                 if let notes = parsed.string("--notes") { app.notes = notes }
-                if let profRaw = parsed.string("--profile"), let prof = PerformanceProfile(rawValue: profRaw) {
+                if let prof = try parsed.strictEnum("--profile", as: PerformanceProfile.self) {
                     app.graphics.profile = prof
                 }
-                if let v = parsed.boolValue("--metal4") { app.graphics.preferMetal4 = v }
-                if let v = parsed.boolValue("--metalfx") { app.graphics.metalFXUpscaling = v }
-                if let v = parsed.boolValue("--framegen") { app.graphics.frameGeneration = v }
-                if let v = parsed.boolValue("--metal-hud") { app.graphics.metalHUD = v }
-                if let syncRaw = parsed.string("--sync"), let sync = SyncMode(rawValue: syncRaw) {
+                if let v = try parsed.strictBool("--metal4") { app.graphics.preferMetal4 = v }
+                if let v = try parsed.strictBool("--metalfx") { app.graphics.metalFXUpscaling = v }
+                if let v = try parsed.strictBool("--framegen") { app.graphics.frameGeneration = v }
+                if let v = try parsed.strictBool("--metal-hud") { app.graphics.metalHUD = v }
+                if let sync = try parsed.strictEnum("--sync", as: SyncMode.self) {
                     app.graphics.syncMode = sync
                 }
                 if parsed.has("--clear-args") { app.arguments = [] }
@@ -361,11 +408,11 @@ enum ReadCommands {
                 }
 
             case "remove":
-                let parsed = ParsedArgs(rest, boolFlags: ["--json"])
-                guard let ref = parsed.positionals.first else {
-                    CLIOutput.fail("Usage: blackwinectl apps remove <app-id|name>", code: "usage", json: ctx.json)
+                let parsed = try ParsedArgs.parse(rest)
+                guard parsed.positionals.count == 1 else {
+                    throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) apps remove <app-id|name>")
                 }
-                let app = try ctx.resolveApp(ref, includeStores: false)
+                let app = try ctx.resolveApp(parsed.positionals[0], includeStores: false)
                 try ctx.library.remove(id: app.id)
                 CLIOutput.emit(["removed_id": app.id.uuidString, "name": app.name], json: ctx.json) {
                     "Removed \(app.name) (\(app.id.uuidString)) from library."
@@ -375,7 +422,7 @@ enum ReadCommands {
                 CLIOutput.fail("Unknown apps subcommand: \(sub)", code: "usage", json: ctx.json)
             }
         } catch {
-            CLIOutput.fail(error.localizedDescription, code: "apps_error", json: ctx.json)
+            CLIOutput.fail(error, defaultCode: "apps_error", json: ctx.json)
         }
     }
 
@@ -395,29 +442,39 @@ enum ReadCommands {
 
     static func runStores(args: [String], ctx: CLIContext) {
         let sub = args.first ?? "scan"
-        switch sub {
-        case "scan":
-            let games = StoreLibraryScanner.scan(prefixes: ctx.prefixManager.allPrefixes)
-            let payload = games.map {
-                StoreGameJSON(
-                    id: $0.id,
-                    stableUUID: $0.stableUUID,
-                    store: $0.store.rawValue,
-                    storeGameID: $0.storeGameID,
-                    name: $0.name,
-                    prefixID: $0.prefixID,
-                    installDirectory: $0.installDirectory.path,
-                    launchExecutable: $0.launchExecutable.path,
-                    launchArguments: $0.launchArguments
-                )
+        let rest = args.isEmpty ? [] : Array(args.dropFirst())
+        do {
+            switch sub {
+            case "scan":
+                let parsed = try ParsedArgs.parse(rest)
+                guard parsed.positionals.isEmpty else {
+                    throw BlackwineError.invalidArgument("Unexpected argument: \(parsed.positionals[0])")
+                }
+                let prefixes = try ctx.prefixManager.loadStrict()
+                let games = StoreLibraryScanner.scan(prefixes: prefixes)
+                let payload = games.map {
+                    StoreGameJSON(
+                        id: $0.id,
+                        stableUUID: $0.stableUUID,
+                        store: $0.store.rawValue,
+                        storeGameID: $0.storeGameID,
+                        name: $0.name,
+                        prefixID: $0.prefixID,
+                        installDirectory: $0.installDirectory.path,
+                        launchExecutable: $0.launchExecutable.path,
+                        launchArguments: $0.launchArguments
+                    )
+                }
+                CLIOutput.emit(payload, json: ctx.json) {
+                    if payload.isEmpty { return "No store games detected across BlackWine prefixes." }
+                    return payload.map { "[\($0.store)] \($0.name) (\($0.storeGameID)) · \($0.installDirectory)" }
+                        .joined(separator: "\n")
+                }
+            default:
+                CLIOutput.fail("Usage: \(CLIHelp.programName) stores scan [--json]", code: "usage", json: ctx.json)
             }
-            CLIOutput.emit(payload, json: ctx.json) {
-                if payload.isEmpty { return "No store games detected across BlackWine prefixes." }
-                return payload.map { "[\($0.store)] \($0.name) (\($0.storeGameID)) · \($0.installDirectory)" }
-                    .joined(separator: "\n")
-            }
-        default:
-            CLIOutput.fail("Usage: blackwinectl stores scan [--json]", code: "usage", json: ctx.json)
+        } catch {
+            CLIOutput.fail(error, defaultCode: "stores_error", json: ctx.json)
         }
     }
 
@@ -435,13 +492,17 @@ enum ReadCommands {
 
     static func runPrefixes(args: [String], ctx: CLIContext) {
         guard let sub = args.first else {
-            CLIOutput.fail("Usage: blackwinectl prefixes <list|inspect> ...", code: "usage", json: ctx.json)
+            CLIOutput.fail("Usage: \(CLIHelp.programName) prefixes <list|inspect> ...", code: "usage", json: ctx.json)
         }
         let rest = Array(args.dropFirst())
         do {
             switch sub {
             case "list":
-                let prefixes = ctx.prefixManager.allPrefixes
+                let parsed = try ParsedArgs.parse(rest)
+                guard parsed.positionals.isEmpty else {
+                    throw BlackwineError.invalidArgument("Unexpected argument: \(parsed.positionals[0])")
+                }
+                let prefixes = try ctx.prefixManager.loadStrict()
                 let items = prefixes.map { p in
                     PrefixSummary(
                         id: p.id,
@@ -462,7 +523,10 @@ enum ReadCommands {
                 }
 
             case "inspect":
-                let parsed = ParsedArgs(rest, boolFlags: ["--json", "--no-shortcuts"])
+                let parsed = try ParsedArgs.parse(rest, boolFlags: ["--no-shortcuts"])
+                guard parsed.positionals.count <= 1 else {
+                    throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) prefixes inspect [prefix-id|name|shared] [--no-shortcuts]")
+                }
                 let prefix = try ctx.resolvePrefix(parsed.positionals.first)
                 let runtime = ctx.backend.discoverRuntime(probeVersion: false)
                 let details = EcosystemInspector.inspectPrefix(
@@ -500,10 +564,10 @@ enum ReadCommands {
                 }
 
             default:
-                CLIOutput.fail("Usage: blackwinectl prefixes <list|inspect> ...", code: "usage", json: ctx.json)
+                CLIOutput.fail("Usage: \(CLIHelp.programName) prefixes <list|inspect> ...", code: "usage", json: ctx.json)
             }
         } catch {
-            CLIOutput.fail(error.localizedDescription, code: "prefix_error", json: ctx.json)
+            CLIOutput.fail(error, defaultCode: "prefix_error", json: ctx.json)
         }
     }
 
@@ -511,19 +575,28 @@ enum ReadCommands {
 
     static func runCaches(args: [String], ctx: CLIContext) {
         let sub = args.first ?? "status"
-        switch sub {
-        case "status":
-            let status = EcosystemInspector.cacheStatus()
-            CLIOutput.emit(status, json: ctx.json) {
-                """
-                FEX AOT cache: \(status.fexCacheDirectory)
-                  compiled=\(status.fexCompiledCaches) ready=\(status.fexReadyCodeMaps) pending=\(status.fexPendingCodeMaps) size=\(CLIOutput.formatBytes(status.fexTotalBytes))
-                Mullion/DXMT caches:
-                  files=\(status.mullionCacheFiles) size=\(CLIOutput.formatBytes(status.mullionCacheBytes))
-                """
+        let rest = args.isEmpty ? [] : Array(args.dropFirst())
+        do {
+            switch sub {
+            case "status":
+                let parsed = try ParsedArgs.parse(rest)
+                guard parsed.positionals.isEmpty else {
+                    throw BlackwineError.invalidArgument("Unexpected argument: \(parsed.positionals[0])")
+                }
+                let status = EcosystemInspector.cacheStatus()
+                CLIOutput.emit(status, json: ctx.json) {
+                    """
+                    FEX AOT cache: \(status.fexCacheDirectory)
+                      compiled=\(status.fexCompiledCaches) ready=\(status.fexReadyCodeMaps) pending=\(status.fexPendingCodeMaps) size=\(CLIOutput.formatBytes(status.fexTotalBytes))
+                    Mullion/DXMT caches:
+                      files=\(status.mullionCacheFiles) size=\(CLIOutput.formatBytes(status.mullionCacheBytes))
+                    """
+                }
+            default:
+                CLIOutput.fail("Usage: \(CLIHelp.programName) caches status [--json]", code: "usage", json: ctx.json)
             }
-        default:
-            CLIOutput.fail("Usage: blackwinectl caches status [--json]", code: "usage", json: ctx.json)
+        } catch {
+            CLIOutput.fail(error, defaultCode: "caches_error", json: ctx.json)
         }
     }
 
@@ -543,56 +616,67 @@ enum ReadCommands {
     }
 
     static func runInspect(args: [String], ctx: CLIContext) {
-        let parsed = ParsedArgs(args, boolFlags: ["--json"])
-        guard let rawPath = parsed.positionals.first else {
-            CLIOutput.fail("Usage: blackwinectl inspect <file.exe|msi> [--json]", code: "usage", json: ctx.json)
-        }
-        let url = URL(fileURLWithPath: rawPath).standardizedFileURL
-        let analysis = WindowsEntryClassifier.classify(url)
-        let icon = url.pathExtension.lowercased() == "exe" ? (try? PEIconExtractor.extract(from: url)) : nil
-        let report = InspectReport(
-            path: url.path,
-            fileName: url.lastPathComponent,
-            kind: analysis.kind.rawValue,
-            reason: analysis.reason,
-            suggestedName: analysis.suggestedName,
-            peMachine: analysis.peInfo?.machine.rawValue,
-            peSubsystem: analysis.peInfo?.subsystem.rawValue,
-            isDLL: analysis.peInfo?.isDLL,
-            supportedByBlackwine: analysis.peInfo?.machine.isSupportedByBlackwine,
-            hasIcon: icon != nil
-        )
-        CLIOutput.emit(report, json: ctx.json) {
-            var lines = [
-                "File: \(url.lastPathComponent)",
-                "Kind: \(analysis.kind.rawValue) (\(analysis.reason))",
-                "Suggested name: \(analysis.suggestedName)",
-            ]
-            if let pe = analysis.peInfo {
-                lines.append("PE: \(pe.machine.rawValue) · \(pe.subsystem.rawValue) · DLL=\(pe.isDLL) · supported=\(pe.machine.isSupportedByBlackwine)")
+        do {
+            let parsed = try ParsedArgs.parse(args)
+            guard parsed.positionals.count == 1 else {
+                throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) inspect <file.exe|msi> [--json]")
             }
-            if let icon {
-                lines.append("PE icon: yes (\(icon.width)x\(icon.height), icns \(icon.icnsData.count) bytes)")
+            let url = URL(fileURLWithPath: parsed.positionals[0]).standardizedFileURL
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                throw BlackwineError.notFound("File not found: \(url.path)")
             }
-            return lines.joined(separator: "\n")
+            let analysis = WindowsEntryClassifier.classify(url)
+            let icon = url.pathExtension.lowercased() == "exe" ? (try? PEIconExtractor.extract(from: url)) : nil
+            let report = InspectReport(
+                path: url.path,
+                fileName: url.lastPathComponent,
+                kind: analysis.kind.rawValue,
+                reason: analysis.reason,
+                suggestedName: analysis.suggestedName,
+                peMachine: analysis.peInfo?.machine.rawValue,
+                peSubsystem: analysis.peInfo?.subsystem.rawValue,
+                isDLL: analysis.peInfo?.isDLL,
+                supportedByBlackwine: analysis.peInfo?.machine.isSupportedByBlackwine,
+                hasIcon: icon != nil
+            )
+            CLIOutput.emit(report, json: ctx.json) {
+                var lines = [
+                    "File: \(url.lastPathComponent)",
+                    "Kind: \(analysis.kind.rawValue) (\(analysis.reason))",
+                    "Suggested name: \(analysis.suggestedName)",
+                ]
+                if let pe = analysis.peInfo {
+                    lines.append("PE: \(pe.machine.rawValue) · \(pe.subsystem.rawValue) · DLL=\(pe.isDLL) · supported=\(pe.machine.isSupportedByBlackwine)")
+                }
+                if let icon {
+                    lines.append("PE icon: yes (\(icon.width)x\(icon.height), icns \(icon.icnsData.count) bytes)")
+                }
+                return lines.joined(separator: "\n")
+            }
+        } catch {
+            CLIOutput.fail(error, defaultCode: "inspect_error", json: ctx.json)
         }
     }
 
     // MARK: - ps
 
     static func runPS(args: [String], ctx: CLIContext) {
-        let parsed = ParsedArgs(args, valueFlags: ["--prefix"], boolFlags: ["--json"])
-        let prefixRef = parsed.string("--prefix")
         let processes: [EcosystemInspector.LiveProcessInfo]
         do {
+            let parsed = try ParsedArgs.parse(args, valueFlags: ["--prefix"])
+            guard parsed.positionals.isEmpty else {
+                throw BlackwineError.invalidArgument("Unexpected argument: \(parsed.positionals[0])")
+            }
+            let prefixRef = parsed.string("--prefix")
             if let prefixRef, prefixRef.lowercased() != "all" {
                 let prefix = try ctx.resolvePrefix(prefixRef)
                 processes = EcosystemInspector.liveProcesses(inPrefixPath: prefix.path.path)
             } else {
-                processes = EcosystemInspector.liveProcesses(inPrefixes: ctx.prefixManager.allPrefixes)
+                let prefixes = try ctx.prefixManager.loadStrict()
+                processes = EcosystemInspector.liveProcesses(inPrefixes: prefixes)
             }
         } catch {
-            CLIOutput.fail(error.localizedDescription, code: "prefix_error", json: ctx.json)
+            CLIOutput.fail(error, defaultCode: "prefix_error", json: ctx.json)
         }
 
         CLIOutput.emit(processes, json: ctx.json) {

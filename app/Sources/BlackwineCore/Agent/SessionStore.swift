@@ -242,7 +242,15 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
         copy.launch.executable = clean(copy.launch.executable)
         copy.launch.arguments = copy.launch.arguments.map(clean)
         copy.launch.workingDirectory = copy.launch.workingDirectory.map(clean)
-        copy.launch.environment = Dictionary(uniqueKeysWithValues: copy.launch.environment.map { ($0.key, clean($0.value)) })
+        copy.launch.environment = Dictionary(uniqueKeysWithValues: copy.launch.environment.map { key, value in
+            if LogRedactor.isSensitiveEnvironmentKey(key) {
+                return (key, "<redacted>")
+            }
+            let combined = clean("\(key)=\(value)")
+            let prefix = "\(key)="
+            let cleanedValue = combined.hasPrefix(prefix) ? String(combined.dropFirst(prefix.count)) : clean(value)
+            return (key, cleanedValue)
+        })
         copy.paths = SessionArtifactPaths(
             sessionDirectory: clean(copy.paths.sessionDirectory),
             logPath: clean(copy.paths.logPath),
@@ -461,13 +469,13 @@ public struct SessionStore: Sendable {
     public func get(sessionID: String, reconcileRunning: Bool = true) throws -> SessionRecord {
         if sessionID == "latest" {
             guard let first = list(limit: 1, reconcileRunning: reconcileRunning).first else {
-                throw BlackwineError.persistenceFailed("No recorded sessions found.")
+                throw BlackwineError.notFound("No recorded sessions found.")
             }
             return first
         }
         let url = recordURL(for: sessionID)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            throw BlackwineError.persistenceFailed("Session not found: \(sessionID)")
+            throw BlackwineError.notFound("Session not found: \(sessionID)")
         }
         let record = try loadRecord(from: url)
         return reconcileRunning ? reconcileIfStale(record) : record
@@ -522,7 +530,7 @@ public struct SessionStore: Sendable {
     public func delete(sessionID: String) throws {
         let dir = sessionDirectory(for: sessionID)
         guard FileManager.default.fileExists(atPath: dir.path) else {
-            throw BlackwineError.persistenceFailed("Session not found: \(sessionID)")
+            throw BlackwineError.notFound("Session not found: \(sessionID)")
         }
         try FileManager.default.removeItem(at: dir)
         StoreChangeNotifier.post(.sessions, supportDirectory: supportDirectory)

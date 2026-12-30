@@ -400,8 +400,15 @@ public enum BlackwineArchitecture {
             EnvVarSpec(
                 name: "BLACKWINE_DATA_DIR",
                 layer: "BlackWine",
-                defaultBehavior: "Overrides Application Support directory (library, prefixes, sessions, memory).",
-                notes: "Must be an absolute path; useful for isolated testing.",
+                defaultBehavior: "Overrides Application Support directory (library, prefixes, sessions, memory, logs).",
+                notes: "Must be an absolute path. Does not relocate caches; set BLACKWINE_CACHE_DIR too for full isolation.",
+                userSettable: false
+            ),
+            EnvVarSpec(
+                name: "BLACKWINE_CACHE_DIR",
+                layer: "BlackWine",
+                defaultBehavior: "Overrides BlackWine caches directory (FEX AOT cache, icons, metrics).",
+                notes: "Must be an absolute path; pair with BLACKWINE_DATA_DIR for fully isolated test environments.",
                 userSettable: false
             ),
             EnvVarSpec(

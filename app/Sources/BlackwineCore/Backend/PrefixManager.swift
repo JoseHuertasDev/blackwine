@@ -25,6 +25,15 @@ public final class PrefixManager: @unchecked Sendable {
         }
     }
 
+    /// Reads `prefixes.json` strictly, throwing if the file exists and contains malformed JSON.
+    public func loadStrict() throws -> [WinePrefix] {
+        try lock.withLock {
+            let loaded = try store.loadStrict(default: [])
+            _prefixes = loaded
+            return loaded
+        }
+    }
+
     public func prefix(id: UUID) -> WinePrefix? {
         lock.withLock { _prefixes.first { $0.id == id } }
     }
@@ -33,9 +42,9 @@ public final class PrefixManager: @unchecked Sendable {
         try lock.withLock { try createPrefixLocked(name: name, runtimeID: runtimeID) }
     }
 
-    private func mergedWithDiskLocked() -> [WinePrefix] {
+    private func mergedWithDiskLocked() throws -> [WinePrefix] {
         guard FileManager.default.fileExists(atPath: store.fileURL.path) else { return _prefixes }
-        let onDisk = store.load(default: _prefixes)
+        let onDisk = try store.loadStrict(default: _prefixes)
         let inMemoryByID = Dictionary(uniqueKeysWithValues: _prefixes.map { ($0.id, $0) })
         return onDisk.map { diskItem in
             if let mem = inMemoryByID[diskItem.id],
@@ -54,15 +63,15 @@ public final class PrefixManager: @unchecked Sendable {
         let id = UUID()
         let slug = Self.slug(trimmed.isEmpty ? "app" : trimmed)
         let path = storageRoot.appendingPathComponent("Prefixes/\(slug)-\(id.uuidString.prefix(8))", isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
-        } catch {
-            throw BlackwineError.persistenceFailed(error.localizedDescription)
-        }
         var prefix = WinePrefix(id: id, name: trimmed.isEmpty ? "App" : trimmed, path: path, runtimeID: runtimeID)
         if shared { prefix.sharedWindows = true }
         let updated: [WinePrefix] = try CoordinatedFileLock.withExclusiveLock(on: store.fileURL) {
-            var current = mergedWithDiskLocked()
+            var current = try mergedWithDiskLocked()
+            do {
+                try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+            } catch {
+                throw BlackwineError.persistenceFailed(error.localizedDescription)
+            }
             current.append(prefix)
             try store.save(current)
             return current
@@ -75,7 +84,7 @@ public final class PrefixManager: @unchecked Sendable {
     public func sharedWindowsPrefix(runtimeID: String?) throws -> WinePrefix {
         try lock.withLock {
             let result: WinePrefix = try CoordinatedFileLock.withExclusiveLock(on: store.fileURL) {
-                var current = mergedWithDiskLocked()
+                var current = try mergedWithDiskLocked()
                 if let shared = current.first(where: { $0.sharedWindows == true }) {
                     _prefixes = current
                     return shared
@@ -132,7 +141,7 @@ public final class PrefixManager: @unchecked Sendable {
         }
         try lock.withLock {
             let updated: [WinePrefix] = try CoordinatedFileLock.withExclusiveLock(on: store.fileURL) {
-                var current = FileManager.default.fileExists(atPath: store.fileURL.path) ? store.load(default: _prefixes) : _prefixes
+                var current = try mergedWithDiskLocked()
                 current.removeAll { $0.id == id }
                 try store.save(current)
                 return current

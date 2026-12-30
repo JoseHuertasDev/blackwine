@@ -65,14 +65,20 @@ struct CLIContext {
     }
 
     func resolveApp(_ reference: String, includeStores: Bool = true) throws -> WindowsApp {
-        let saved = library.apps
-        let discovered = includeStores
-            ? StoreLibraryScanner.scan(prefixes: prefixManager.allPrefixes).map { $0.asWindowsApp() }
-            : []
+        let saved = try library.loadStrict()
+        let prefixes = try prefixManager.loadStrict()
+        let storeGames = includeStores ? StoreLibraryScanner.scan(prefixes: prefixes) : []
+        let discovered = storeGames.map { $0.asWindowsApp() }
         let all = AppLibrary.visible(saved: saved, discovered: discovered)
 
         if let id = UUID(uuidString: reference), let exact = all.first(where: { $0.id == id }) {
             return exact
+        }
+        // Also resolve raw store game IDs returned by `stores scan` (e.g. `steam:<prefix-uuid>:<appid>`).
+        if includeStores,
+           let storeMatch = storeGames.first(where: { $0.id.caseInsensitiveCompare(reference) == .orderedSame }),
+           let resolved = all.first(where: { $0.id == storeMatch.stableUUID }) {
+            return resolved
         }
         let exactName = all.filter { $0.name.caseInsensitiveCompare(reference) == .orderedSame }
         if exactName.count == 1, let only = exactName.first {
@@ -80,7 +86,7 @@ struct CLIContext {
         }
         if exactName.count > 1 {
             let ids = exactName.map { "\($0.name) (\($0.id.uuidString))" }.joined(separator: ", ")
-            throw BlackwineError.persistenceFailed("Multiple apps match '\(reference)': \(ids). Pass a UUID.")
+            throw BlackwineError.invalidArgument("Multiple apps match '\(reference)': \(ids). Pass a UUID.")
         }
         let partial = all.filter {
             $0.name.range(of: reference, options: [.caseInsensitive, .diacriticInsensitive]) != nil
@@ -90,50 +96,54 @@ struct CLIContext {
         }
         if partial.count > 1 {
             let ids = partial.map { "\($0.name) (\($0.id.uuidString))" }.joined(separator: ", ")
-            throw BlackwineError.persistenceFailed("Ambiguous app '\(reference)': \(ids). Pass a UUID.")
+            throw BlackwineError.invalidArgument("Ambiguous app '\(reference)': \(ids). Pass a UUID.")
         }
-        throw BlackwineError.persistenceFailed("App not found: \(reference)")
+        throw BlackwineError.notFound("App not found: \(reference)")
     }
 
     func resolvePrefix(_ reference: String?, runtimeID: String? = nil, createSharedIfMissing: Bool = false) throws -> WinePrefix {
+        let prefixes = try prefixManager.loadStrict()
         guard let ref = reference?.trimmingCharacters(in: .whitespacesAndNewlines),
               !ref.isEmpty,
               ref.lowercased() != "shared" else {
-            if let shared = prefixManager.allPrefixes.first(where: { $0.sharedWindows == true }) {
+            if let shared = prefixes.first(where: { $0.sharedWindows == true }) {
                 return shared
             }
             if createSharedIfMissing {
                 return try prefixManager.sharedWindowsPrefix(runtimeID: runtimeID)
             }
-            if let first = prefixManager.allPrefixes.first {
+            if let first = prefixes.first {
                 return first
             }
-            throw BlackwineError.prefixNotFound
+            throw BlackwineError.notFound("No BlackWine prefixes initialized yet.")
         }
-        if let id = UUID(uuidString: ref), let match = prefixManager.prefix(id: id) {
+        if let id = UUID(uuidString: ref), let match = prefixes.first(where: { $0.id == id }) {
             return match
         }
-        let matches = prefixManager.allPrefixes.filter { $0.name.caseInsensitiveCompare(ref) == .orderedSame }
+        let matches = prefixes.filter { $0.name.caseInsensitiveCompare(ref) == .orderedSame }
         if matches.count == 1, let only = matches.first {
             return only
         }
-        throw BlackwineError.prefixNotFound
+        if matches.count > 1 {
+            throw BlackwineError.invalidArgument("Multiple prefixes match '\(ref)'. Pass a UUID.")
+        }
+        throw BlackwineError.notFound("Prefix not found: \(ref)")
     }
 }
 
-/// Lightweight, predictable CLI argument parser supporting `--flag`, `--flag value`,
-/// `--flag=value`, repeatable options, and `--` passthrough.
+/// Strict CLI argument parser supporting `--flag`, `--flag value`, `--flag=value`,
+/// repeatable options, and `--` passthrough. Unknown flags before `--` always fail loudly.
 struct ParsedArgs {
     let positionals: [String]
     let passthrough: [String]
     private let values: [String: [String]]
     private let flags: Set<String>
 
-    init(
+    static func parse(
         _ rawArgs: [String],
         valueFlags: Set<String> = [],
         boolFlags: Set<String> = []
-    ) {
+    ) throws -> ParsedArgs {
         var pos: [String] = []
         var pass: [String] = []
         var vals: [String: [String]] = [:]
@@ -150,45 +160,74 @@ struct ParsedArgs {
                 if let eq = token.firstIndex(of: "=") {
                     let key = String(token[..<eq])
                     let val = String(token[token.index(after: eq)...])
+                    guard valueFlags.contains(key) else {
+                        throw BlackwineError.invalidArgument("Unknown or non-value option: \(key)")
+                    }
                     vals[key, default: []].append(val)
                     flgs.insert(key)
                     i += 1
                     continue
                 }
-                if valueFlags.contains(token), i + 1 < rawArgs.count {
+                if valueFlags.contains(token) {
+                    guard i + 1 < rawArgs.count else {
+                        throw BlackwineError.invalidArgument("Missing value for option: \(token)")
+                    }
                     vals[token, default: []].append(rawArgs[i + 1])
                     flgs.insert(token)
                     i += 2
                     continue
                 }
-                if boolFlags.contains(token) || !valueFlags.contains(token) {
+                if boolFlags.contains(token) {
                     flgs.insert(token)
                     i += 1
                     continue
                 }
+                throw BlackwineError.invalidArgument("Unknown option: \(token)")
+            }
+            if token.hasPrefix("-") && token.count > 1 {
+                if boolFlags.contains(token) {
+                    flgs.insert(token)
+                    i += 1
+                    continue
+                }
+                throw BlackwineError.invalidArgument("Unknown option: \(token)")
             }
             pos.append(token)
             i += 1
         }
 
-        self.positionals = pos
-        self.passthrough = pass
-        self.values = vals
-        self.flags = flgs
+        return ParsedArgs(positionals: pos, passthrough: pass, values: vals, flags: flgs)
     }
 
     func has(_ flag: String) -> Bool { flags.contains(flag) }
     func string(_ flag: String) -> String? { values[flag]?.last }
     func strings(_ flag: String) -> [String] { values[flag] ?? [] }
-    func int(_ flag: String) -> Int? { string(flag).flatMap(Int.init) }
 
-    func boolValue(_ flag: String) -> Bool? {
-        guard let raw = string(flag)?.lowercased() else { return nil }
-        switch raw {
+    func strictPositiveInt(_ flag: String) throws -> Int? {
+        guard let raw = string(flag) else { return nil }
+        guard let val = Int(raw), val > 0 else {
+            throw BlackwineError.invalidArgument("Invalid positive integer '\(raw)' for \(flag).")
+        }
+        return val
+    }
+
+    func strictBool(_ flag: String) throws -> Bool? {
+        guard let raw = string(flag) else { return nil }
+        switch raw.lowercased() {
         case "1", "true", "yes", "on": return true
         case "0", "false", "no", "off": return false
-        default: return nil
+        default:
+            throw BlackwineError.invalidArgument("Invalid boolean value '\(raw)' for \(flag) (expected true or false).")
         }
+    }
+
+    func strictEnum<E: RawRepresentable & CaseIterable>(_ flag: String, as type: E.Type) throws -> E? where E.RawValue == String {
+        guard let raw = string(flag) else { return nil }
+        guard let value = E(rawValue: raw) else {
+            let allowed = E.allCases.map(\.rawValue).joined(separator: ", ")
+            throw BlackwineError.invalidArgument("Invalid value '\(raw)' for \(flag). Allowed: \(allowed).")
+        }
+        return value
     }
 }
 
@@ -215,6 +254,31 @@ enum CLIOutput {
         }
     }
 
+    static func errorCode(for error: Error, defaultCode: String = "error") -> String {
+        if let bw = error as? BlackwineError {
+            switch bw {
+            case .notFound, .executableNotFound, .prefixNotFound:
+                return "not_found"
+            case .invalidArgument, .invalidEnvironmentKey, .blockedEnvironmentKey,
+                 .notAWindowsExecutable, .unsupportedExecutableArchitecture:
+                return "invalid_argument"
+            case .persistenceFailed:
+                return "persistence_error"
+            case .runtimeUnavailable, .runtimeNotArm64, .entitlementsBlocked:
+                return "runtime_error"
+            case .alreadyRunning:
+                return "already_running"
+            default:
+                return defaultCode
+            }
+        }
+        return defaultCode
+    }
+
+    static func fail(_ error: Error, defaultCode: String = "error", json: Bool) -> Never {
+        fail(error.localizedDescription, code: errorCode(for: error, defaultCode: defaultCode), json: json)
+    }
+
     static func fail(_ message: String, code: String = "error", json: Bool) -> Never {
         if json {
             let envelope = CLIErrorEnvelope(
@@ -236,7 +300,7 @@ enum CLIOutput {
         var result: [String: String] = [:]
         for item in items {
             guard let eq = item.firstIndex(of: "=") else {
-                throw BlackwineError.persistenceFailed("Expected KEY=VALUE, got: \(item)")
+                throw BlackwineError.invalidArgument("Expected KEY=VALUE, got: \(item)")
             }
             let key = String(item[..<eq])
             let value = String(item[item.index(after: eq)...])
