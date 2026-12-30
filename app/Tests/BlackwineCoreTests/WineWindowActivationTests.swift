@@ -16,7 +16,7 @@ struct WineWindowActivationTests {
     }
 
     @Test func dockTargetsFrontWindowEvenWhenGameAndLauncherAreBothOpen() {
-        let processes = [process(1, "launcher.exe"), process(2, "wwm.exe"), process(3, "explorer.exe")]
+        let processes = [process(1, "launcher.exe"), process(2, "game.exe"), process(3, "explorer.exe")]
         let result = WineWindowActivation(processes: processes, windows: [
             window(4), window(3), window(1, level: 1000), window(1, alpha: 0), window(1, width: 0),
             window(2), window(1),
@@ -44,7 +44,7 @@ struct WineWindowActivationTests {
 
     @Test func otherDesktopIsResolvedByWineWithoutActivatingAnArbitraryHelper() {
         let result = WineWindowActivation(
-            processes: [process(1, "launcher.exe"), process(2, "wwm.exe"), process(3, "explorer.exe")],
+            processes: [process(1, "launcher.exe"), process(2, "game.exe"), process(3, "explorer.exe")],
             windows: [window(1, level: 1000), window(4)]
         )
         #expect(!result.hasVisibleWindow)

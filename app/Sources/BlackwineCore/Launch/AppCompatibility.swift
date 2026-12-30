@@ -41,15 +41,6 @@ public enum AppCompatibility {
         }
     }
 
-    /// The launcher passes its environment to the game. Match its version resources so
-    /// another publisher's launcher.exe keeps its own tray actions and the XInput fallback.
-    static func isWhereWindsMeetLauncher(_ executable: URL) -> Bool {
-        guard let data = try? Data(contentsOf: executable, options: .alwaysMapped),
-              data.count < 64 * 1024 * 1024 else { return false }
-        return data.range(of: "Where Winds Meet\0".data(using: .utf16LittleEndian)!) != nil
-            && data.range(of: "Netease\0".data(using: .utf16LittleEndian)!) != nil
-    }
-
     // MARK: - Tellusim Browser (GravityMark `bin/Browser.exe`, "Tellusim Browser 1.02")
 
     private static let tellusimBrowserMarker = Data("Tellusim Browser (build ".utf8)
