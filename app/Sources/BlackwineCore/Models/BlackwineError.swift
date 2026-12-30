@@ -19,6 +19,8 @@ public enum BlackwineError: Error, LocalizedError, Equatable, Sendable {
     case invalidEnvironmentKey(String)
     case blockedEnvironmentKey(String)
     case alreadyRunning
+    case notFound(String)
+    case invalidArgument(String)
 
     public var errorDescription: String? {
         switch self {
@@ -93,6 +95,10 @@ public enum BlackwineError: Error, LocalizedError, Equatable, Sendable {
                 en: "This app is already running.",
                 es: "Esta app ya está abierta."
             )
+        case .notFound(let msg):
+            return msg
+        case .invalidArgument(let msg):
+            return msg
         }
     }
 }
