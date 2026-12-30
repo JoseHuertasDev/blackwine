@@ -56,30 +56,6 @@ private final class HostLaunchBox: @unchecked Sendable {
     }
 }
 
-private func visibleOnScreenWindowPIDs() -> Set<Int32> {
-    guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]] else {
-        return []
-    }
-    var pids: Set<Int32> = []
-    for entry in list {
-        guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0,
-              let ownerPID = entry[kCGWindowOwnerPID as String] as? Int32, ownerPID > 0 else {
-            continue
-        }
-        if let alpha = entry[kCGWindowAlpha as String] as? Double, alpha <= 0.0 {
-            continue
-        }
-        if let bounds = entry[kCGWindowBounds as String] as? [String: Any],
-           let width = bounds["Width"] as? Double, let height = bounds["Height"] as? Double,
-           width <= 1.0 || height <= 1.0 {
-            continue
-        }
-        pids.insert(ownerPID)
-    }
-    return pids
-}
-
 @MainActor
 private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
     let appID: UUID
@@ -224,6 +200,7 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
     private func startTargetIfNeeded() {
         guard !hasStartedWine, !isTerminating else { return }
         hasStartedWine = true
+        if isManaged && loadingPanel == nil { showLoadingPanel() }
 
         let appID = self.appID
         let isManaged = self.isManaged
@@ -468,6 +445,7 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.isMovableByWindowBackground = true
+        panel.collectionBehavior.insert(.moveToActiveSpace)
         panel.isReleasedWhenClosed = false
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
@@ -552,15 +530,14 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func pollForWineWindow() {
-        guard !hasWineExited, !isTerminating else {
+        guard !hasWineExited, !isTerminating, loadingPanel?.isVisible == true else {
             dismissLoadingPanel()
             return
         }
         let snap = launchBox.snapshot()
         guard let prefixPath = snap.prefix?.path.path, let app = snap.app else { return }
         let procs = PrefixProcessInspector.appProcesses(executable: app.executableURL, rootPID: getpid(), inPrefix: prefixPath)
-        let onScreen = visibleOnScreenWindowPIDs()
-        if procs.contains(where: { !PrefixProcessInspector.isBackgroundService($0) && onScreen.contains($0.pid) }) {
+        if WineWindowActivation(processes: procs).hasVisibleWindow {
             hasSeenWineWindow = true
             dismissLoadingPanel()
         }
@@ -573,36 +550,14 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let procs = PrefixProcessInspector.appProcesses(executable: app.executableURL, rootPID: getpid(), inPrefix: prefixPath)
-        let interactive = procs.filter { !PrefixProcessInspector.isBackgroundService($0) }
-        let onScreen = visibleOnScreenWindowPIDs()
-
-        let windowed = interactive.filter { onScreen.contains($0.pid) }
-        if !windowed.isEmpty {
+        let windows = WineWindowActivation(processes: procs)
+        if windows.hasVisibleWindow {
             hasSeenWineWindow = true
             dismissLoadingPanel()
-        }
-
-        for proc in windowed.isEmpty ? interactive : windowed {
-            if let running = NSRunningApplication(processIdentifier: proc.pid), !running.isTerminated {
-                NSApplication.shared.yieldActivation(to: running)
-                if running.activate(from: .current, options: []) { break }
-            }
-        }
-        DistributedNotificationCenter.default().postNotificationName(
-            NSNotification.Name("WineHostAppDidActivateNotification"),
-            object: nil,
-            userInfo: [
-                "ActivatingAppPID": NSNumber(value: ProcessInfo.processInfo.processIdentifier),
-                "ActivatingAppPrefix": prefixPath,
-                "ActivatingAppConfigDir": prefixPath,
-                "ActivatingAppTargets": interactive.map { NSNumber(value: $0.pid) },
-            ],
-            deliverImmediately: true
-        )
-
-        if windowed.isEmpty && showLoadingIfUnavailable && !hasSeenWineWindow {
+        } else if showLoadingIfUnavailable && !hasSeenWineWindow {
             showLoadingPanel()
         }
+        windows.activate(inPrefix: prefixPath)
     }
 }
 

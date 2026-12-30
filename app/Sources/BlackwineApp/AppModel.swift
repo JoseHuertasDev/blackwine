@@ -1748,35 +1748,7 @@ final class AppModel: ObservableObject {
         let procs = PrefixProcessInspector.appProcesses(
             executable: app.executableURL, rootPID: tracker.session(for: app.id)?.processIdentifier, inPrefix: prefixPath
         )
-        let interactive = procs.filter { !PrefixProcessInspector.isBackgroundService($0) }
-        var onScreenPIDs: Set<Int32> = []
-        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]] {
-            for entry in list {
-                guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0,
-                      let ownerPID = entry[kCGWindowOwnerPID as String] as? Int32, ownerPID > 0 else { continue }
-                if let alpha = entry[kCGWindowAlpha as String] as? Double, alpha <= 0.0 { continue }
-                onScreenPIDs.insert(ownerPID)
-            }
-        }
-        let windowed = interactive.filter { onScreenPIDs.contains($0.pid) }
-        for proc in windowed.isEmpty ? interactive : windowed {
-            if let running = NSRunningApplication(processIdentifier: proc.pid), !running.isTerminated {
-                NSApplication.shared.yieldActivation(to: running)
-                if running.activate(from: .current, options: []) { break }
-            }
-        }
-        DistributedNotificationCenter.default().postNotificationName(
-            NSNotification.Name("WineHostAppDidActivateNotification"),
-            object: nil,
-            userInfo: [
-                "ActivatingAppPID": NSNumber(value: ProcessInfo.processInfo.processIdentifier),
-                "ActivatingAppPrefix": prefixPath,
-                "ActivatingAppConfigDir": prefixPath,
-                "ActivatingAppTargets": interactive.map { NSNumber(value: $0.pid) },
-            ],
-            deliverImmediately: true
-        )
+        WineWindowActivation(processes: procs).activate(inPrefix: prefixPath)
         showToast(t(en: "\(app.name) is already open", es: "\(app.name) ya está abierta"))
     }
 
