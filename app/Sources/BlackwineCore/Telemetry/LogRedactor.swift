@@ -21,6 +21,33 @@ public enum LogRedactor {
         return sensitiveEnvFragments.contains { upper.contains($0) }
     }
 
+    static func redactEnvironment(_ values: [String: String], clean: (String) -> String) -> [String: String] {
+        Dictionary(uniqueKeysWithValues: values.map { key, value in
+            if isSensitiveEnvironmentKey(key) { return (key, "<redacted>") }
+            let prefix = "\(key)="
+            let combined = clean(prefix + value)
+            return (key, combined.hasPrefix(prefix) ? String(combined.dropFirst(prefix.count)) : clean(value))
+        })
+    }
+
+    static func redactArguments(_ arguments: [String], clean: (String) -> String) -> [String] {
+        var hideNext = false
+        return arguments.map { argument in
+            if hideNext {
+                hideNext = false
+                return "<redacted>"
+            }
+            if argument.hasPrefix("-") {
+                let key = argument.prefix { $0 != "=" && $0 != ":" }
+                if isSensitiveEnvironmentKey(key.replacingOccurrences(of: "-", with: "_")) {
+                    hideNext = key.count == argument.count
+                    return hideNext ? argument : String(argument.prefix(key.count + 1)) + "<redacted>"
+                }
+            }
+            return clean(argument)
+        }
+    }
+
     public static func redact(
         _ text: String,
         homePath: String = LogRedactor.homePath,

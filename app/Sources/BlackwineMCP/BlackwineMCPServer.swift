@@ -183,7 +183,7 @@ struct BlackwineMCPServer {
             if spec.isWrite && !config.allowWrites {
                 sendToolResult(
                     id: reqID,
-                    text: "Write/execution tools are disabled in BlackWine Desktop MCP (read-only mode). Enable 'Allow Desktop MCP agents to run and modify apps' in BlackWine Settings -> AI Agents & CLI, or start blackwine-mcp with --allow-writes.",
+                    text: "Write/execution tools are disabled in BlackWine Desktop MCP (read-only mode). If the user wants to allow changes for all desktop MCP clients, they can enable 'Allow changes and execution' in BlackWine Settings > Connect an AI assistant.",
                     isError: true
                 )
                 return

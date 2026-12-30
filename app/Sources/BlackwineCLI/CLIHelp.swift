@@ -188,9 +188,9 @@ enum CLIHelp {
             Usage:
               \(p) sessions list [--app <id|name>] [--running] [--limit N] [--redact] [--json]
               \(p) sessions get [session-id|latest] [--redact] [--json]
-              \(p) sessions diff <from-session-id> <to-session-id> [--json]
+              \(p) sessions diff <from-session-id> <to-session-id> [--redact] [--json]
               \(p) sessions annotate [session-id|latest] [--verdict works|crashed|visual|stutters|incomplete]
-                                                         [--note TEXT] [--tag TAG]... [--author NAME] [--json]
+                                                         [--note TEXT] [--tag TAG]... [--author NAME] [--redact] [--json]
               \(p) sessions delete <session-id> [--json]
 
             Query live and past BlackWine sessions (recorded across GUI, shortcuts, and CLI)
@@ -234,17 +234,18 @@ enum CLIHelp {
         case "memory":
             return """
             Usage:
-              \(p) memory list [--scope SCOPE] [--kind KIND] [--tag TAG] [--json]
-              \(p) memory search <query...> [--scope SCOPE] [--json]
-              \(p) memory get <id> [--json]
+              \(p) memory list [--scope SCOPE] [--kind KIND] [--tag TAG] [--redact] [--json]
+              \(p) memory search <query...> [--scope SCOPE] [--redact] [--json]
+              \(p) memory get <id> [--redact] [--json]
               \(p) memory add --scope <scope> --kind <kind> --title <title> --body <body>
-                              [--tag TAG]... [--session SESSION_ID]... [--author NAME] [--json]
+                              [--tag TAG]... [--session SESSION_ID]... [--author NAME] [--redact] [--json]
               \(p) memory update <id> [--scope ...] [--kind ...] [--title ...] [--body ...]
-                                      [--tag TAG]... [--add-session SESSION_ID]... [--author NAME] [--json]
+                                      [--tag TAG]... [--add-session SESSION_ID]... [--author NAME] [--redact] [--json]
               \(p) memory delete <id> [--json]
-              \(p) memory context --app <id|name> [--sessions N] [--json]
+              \(p) memory context --app <id|name> [--sessions N] [--redact] [--json]
 
             Persistent local memory shared across AI agents and sessions.
+            --redact filters personal paths and known secrets in output only. Stored notes remain unchanged.
             Recommended scopes: global, app:<uuid>, game:<slug>, prefix:<uuid>, store:<store>.
             Suggested kinds: fact, experiment, working_config, ruled_out, preference, workaround, note.
 
@@ -263,7 +264,7 @@ enum CLIHelp {
 
             Flags:
               --dry-run        Resolve exact command and every Wine/FEX/Mullion env var without modifying disk or launching
-              --detach         Start in background and return session_id, PID, and log/metrics paths immediately
+              --detach         Start in background and return data.sessionID, PID, and log/metrics paths immediately
               --env K=V        One-shot environment override (repeatable)
               --arg ARG        Append extra argument (repeatable)
               --log-level      errors, standard, or verbose

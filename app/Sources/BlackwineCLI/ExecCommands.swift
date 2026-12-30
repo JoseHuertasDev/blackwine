@@ -471,13 +471,28 @@ enum ExecCommands {
         return (stopped, remaining)
     }
 
+    private static func signalSession(_ record: SessionRecord, force: Bool, ctx: CLIContext) throws -> Int32 {
+        guard record.status == .running else {
+            throw BlackwineError.notFound("Session \(record.sessionID) is no longer running.")
+        }
+        // A supervisor can be waiting on child processes. It is never a substitute for the app.
+        guard let pid = record.verifiedRunningPID else {
+            throw BlackwineError.notFound("Cannot verify the running process for session \(record.sessionID). Check 'ps'.")
+        }
+        ctx.sessionStore.markStopRequested(for: record.sessionID)
+        guard record.verifiedRunningPID == pid, kill(pid, force ? SIGKILL : SIGTERM) == 0 else {
+            throw BlackwineError.launchFailed("Could not stop process \(pid) for session \(record.sessionID).")
+        }
+        return pid
+    }
+
     static func runStop(args: [String], ctx: CLIContext) {
         do {
             let parsed = try ParsedArgs.parse(args, valueFlags: ["--app", "--prefix"], boolFlags: ["--force"])
             let force = parsed.has("--force")
             let targetCount = (parsed.positionals.isEmpty ? 0 : 1)
-                + (parsed.string("--app") != nil ? 1 : 0)
-                + (parsed.string("--prefix") != nil ? 1 : 0)
+                + parsed.strings("--app").count
+                + parsed.strings("--prefix").count
             guard targetCount == 1 else {
                 throw BlackwineError.invalidArgument("Usage: \(CLIHelp.programName) stop [<session-id>|--app <id|name>|--prefix <id|shared>] [--force]")
             }
@@ -487,19 +502,8 @@ enum ExecCommands {
                     throw BlackwineError.invalidArgument("Unexpected extra argument: \(parsed.positionals[1])")
                 }
                 let record = try ctx.sessionStore.get(sessionID: sessionRef)
-                var signaled: [Int32] = []
-                if let pid = record.pid, isPIDAlive(pid) {
-                    ctx.sessionStore.markStopRequested(for: record.sessionID)
-                    _ = kill(pid, force ? SIGKILL : SIGTERM)
-                    signaled.append(pid)
-                } else if let sup = record.supervisorPID, isPIDAlive(sup) {
-                    ctx.sessionStore.markStopRequested(for: record.sessionID)
-                    if force {
-                        _ = kill(sup, SIGKILL)
-                        signaled.append(sup)
-                    }
-                }
-                let outcome = waitForPIDsToExit(signaled, timeout: force ? 1.0 : 2.0)
+                let pid = try signalSession(record, force: force, ctx: ctx)
+                let outcome = waitForPIDsToExit([pid], timeout: force ? 1.0 : 2.0)
                 let result = StopResult(
                     target: "session:\(record.sessionID)",
                     stoppedPIDs: outcome.stopped,
@@ -513,16 +517,22 @@ enum ExecCommands {
             }
 
             if let prefixRef = parsed.string("--prefix") {
+                guard !prefixRef.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw BlackwineError.invalidArgument("Specify a prefix ID, name, or shared.")
+                }
                 let prefix = try ctx.resolvePrefix(prefixRef)
                 let runningSessions = ctx.sessionStore.list(runningOnly: true, limit: 50, reconcileRunning: false)
                     .filter { $0.prefixPath == prefix.path.path }
                 for rec in runningSessions {
                     ctx.sessionStore.markStopRequested(for: rec.sessionID)
                 }
-                let initialPIDs = Array(Set(
-                    PrefixProcessInspector.processes(inPrefix: prefix.path.path).map(\.pid)
-                    + runningSessions.compactMap(\.pid).filter { isPIDAlive($0) }
-                )).sorted()
+                // Re-check membership after each wait. GUI hosts can lack WINEPREFIX, so verify
+                // those against their recorded process birth instead of trusting a saved PID.
+                func currentPIDs() -> Set<Int32> {
+                    Set(PrefixProcessInspector.processes(inPrefix: prefix.path.path).map(\.pid))
+                        .union(runningSessions.compactMap(\.verifiedRunningPID))
+                }
+                let initialPIDs = currentPIDs().sorted()
 
                 if let runtime = ctx.backend.discoverRuntime(probeVersion: false) {
                     if force {
@@ -537,8 +547,7 @@ enum ExecCommands {
 
                         // 2. If processes remain (e.g. console apps or apps without a WM_ENDSESSION loop),
                         //    ask wineserver to terminate the prefix cleanly (`wineserver -k`).
-                        if !PrefixProcessInspector.processes(inPrefix: prefix.path.path).isEmpty
-                            || initialPIDs.contains(where: { isPIDAlive($0) }) {
+                        if !currentPIDs().isEmpty {
                             let stopCmd = LaunchSession(command: ctx.backend.stopPrefixCommand(prefix: prefix, runtime: runtime))
                             try? stopCmd.start()
                             _ = stopCmd.waitUntilExit(timeout: 2.5)
@@ -548,16 +557,13 @@ enum ExecCommands {
 
                 if force {
                     PrefixProcessInspector.terminateRemainingProcesses(inPrefix: prefix.path.path, grace: 1.0)
-                    for pid in initialPIDs where isPIDAlive(pid) {
+                    for pid in currentPIDs() {
                         _ = kill(pid, SIGKILL)
                     }
                     _ = waitForPIDsToExit(initialPIDs, timeout: 1.0)
                 } else {
                     // 3. Send graceful SIGTERM to any remaining prefix processes that survived wineserver -k.
-                    let survivors = Set(
-                        PrefixProcessInspector.processes(inPrefix: prefix.path.path).map(\.pid)
-                        + initialPIDs.filter { isPIDAlive($0) }
-                    )
+                    let survivors = currentPIDs()
                     if !survivors.isEmpty {
                         for pid in survivors {
                             _ = kill(pid, SIGTERM)
@@ -566,10 +572,7 @@ enum ExecCommands {
                     }
                 }
 
-                let stillAliveSet = Set(
-                    PrefixProcessInspector.processes(inPrefix: prefix.path.path).map(\.pid)
-                    + initialPIDs.filter { isPIDAlive($0) }
-                )
+                let stillAliveSet = currentPIDs()
                 let stoppedPIDs = initialPIDs.filter { !stillAliveSet.contains($0) }
                 let remainingPIDs = Array(stillAliveSet).sorted()
 
@@ -588,14 +591,7 @@ enum ExecCommands {
             if let appRef = parsed.string("--app") {
                 let app = try ctx.resolveApp(appRef)
                 let running = ctx.sessionStore.list(appID: app.id, runningOnly: true, limit: 10)
-                var signaled: [Int32] = []
-                for rec in running {
-                    if let pid = rec.pid, isPIDAlive(pid) {
-                        ctx.sessionStore.markStopRequested(for: rec.sessionID)
-                        _ = kill(pid, force ? SIGKILL : SIGTERM)
-                        signaled.append(pid)
-                    }
-                }
+                let signaled = try running.map { try signalSession($0, force: force, ctx: ctx) }
                 let outcome = waitForPIDsToExit(signaled, timeout: force ? 1.0 : 2.0)
                 let result = StopResult(
                     target: "app:\(app.name)",

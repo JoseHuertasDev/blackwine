@@ -272,7 +272,18 @@ struct AgentPlatformTests {
             framesTotal: 1200, fpsAvg: 34.0, fpsP1: 24.0, frameTimeP95Ms: 33.0,
             stuttersOver50Ms: 1, psoCompiles: 12, metalAPI: "metal4", metalFX: true, frameGen: false, width: 1440, height: 900
         )
-        _ = try store.finishSession(sessionID: recB.sessionID, launchState: .exited(code: 0), metrics: metricsB)
+        store.appendSample(
+            SessionSample(elapsedSec: 5, residentBytes: 4096, thermalState: "serious",
+                          lowPowerMode: true, onBattery: true, processCount: 1, interactiveProcesses: []),
+            to: recB.sessionID
+        )
+        let finishedB = try store.finishSession(
+            sessionID: recB.sessionID, launchState: .exited(code: 0), peakRamBytes: 1024,
+            thermalPeak: .nominal, lowPowerMode: false, onBattery: false, metrics: metricsB
+        )
+        #expect(finishedB.peakRamBytes == 4096)
+        #expect(finishedB.thermalPeak == "serious")
+        #expect(finishedB.lowPowerMode == true && finishedB.onBattery == true)
 
         // Logs grep + tail + redact
         let grepSlice = try store.readLogs(sessionID: recA.sessionID, tail: 10, grep: "XINPUT", redact: true)
@@ -409,6 +420,13 @@ struct AgentPlatformTests {
         #expect((explainRes.json["ok"] as? Bool) == true)
         #expect((explainRes.json["schema_version"] as? Int) == 1)
 
+        let overview = try #require(explainRes.json["data"] as? [String: Any])
+        #expect(overview["notWhatYouMightAssume"] != nil)
+        #expect(overview["paths"] == nil)
+        let repos = try #require(runCLI(["explain", "repos", "--json"]).json["data"] as? [String: Any])
+        #expect(repos["repositories"] != nil && repos["provenance"] != nil)
+        #expect(repos["environmentVariables"] == nil)
+
         // 2. MCP stdio session in default read-only mode
         func runMCPSession(extraArgs: [String], requests: [[String: Any]]) throws -> [[String: Any]] {
             let p = Process()
@@ -430,9 +448,8 @@ struct AgentPlatformTests {
                 inPipe.fileHandleForWriting.write(line)
             }
             try? inPipe.fileHandleForWriting.close()
-            p.waitUntilExit()
-
             let output = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            p.waitUntilExit()
             return output.split(whereSeparator: \.isNewline).compactMap { line in
                 try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
             }
@@ -497,6 +514,28 @@ struct AgentPlatformTests {
         let memEntries = (cliMemList.json["data"] as? [[String: Any]]) ?? []
         #expect(memEntries.count == 1)
         #expect((memEntries.first?["title"] as? String) == "MCP Proxy Verified")
+
+        // Read more than a pipe buffer through the actual proxy, then reuse the same server.
+        let longNote = String(repeating: "Frame pacing observation. ", count: 5_000)
+        try MemoryStore(supportDirectory: dataDir).add(scope: "global", kind: "note", title: "Long note", body: longNote)
+        let responses = try runMCPSession(extraArgs: [], requests: [
+            ["jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": ["name": "bw_memory_list", "arguments": ["kind": "note"]]],
+            ["jsonrpc": "2.0", "id": 12, "method": "ping"],
+        ])
+        let result = try #require(responses.first?["result"] as? [String: Any])
+        let envelope = try #require(result["structuredContent"] as? [String: Any])
+        let notes = try #require(envelope["data"] as? [[String: Any]])
+        #expect(notes.first?["body"] as? String == longNote)
+        #expect(responses.last?["id"] as? Int == 12)
+
+        let stop = try runMCPSession(extraArgs: ["--allow-writes"], requests: [
+            ["jsonrpc": "2.0", "id": 13, "method": "tools/call", "params": [
+                "name": "bw_stop", "arguments": ["session_id": "unknown", "prefix": "shared"],
+            ]],
+        ])
+        let rejected = try #require(stop.first?["result"] as? [String: Any])
+        let content = try #require(rejected["content"] as? [[String: Any]])
+        #expect((content.first?["text"] as? String)?.contains("exactly one") == true)
 
         // 4. Symlink installer creates both `blackwine` and `blackwinectl` and `-h` / subcommand `--help` adapt name.
         let fakeBinDir = dataDir.appendingPathComponent("bin", isDirectory: true)

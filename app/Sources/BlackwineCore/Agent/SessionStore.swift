@@ -215,6 +215,7 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var durationSec: Double?
     public var status: SessionRecordStatus
     public var pid: Int32?
+    public var pidStartMicros: UInt64?
     public var supervisorPID: Int32?
     public var exitCode: Int32?
     public var signal: Int32?
@@ -232,26 +233,37 @@ public struct SessionRecord: Codable, Identifiable, Equatable, Sendable {
     public var signals: SessionRawSignals?
     public var annotations: [SessionAnnotation]
 
+    /// A historical PID can be reused. Older records without a launch identity are not safe to signal.
+    public var verifiedRunningPID: Int32? {
+        guard status == .running, let pid, pid > 1, let pidStartMicros,
+              SteamGameTarget.birth(pid) == pidStartMicros else { return nil }
+        return pid
+    }
+
     public func redacted(homePath: String = LogRedactor.homePath, username: String = NSUserName()) -> SessionRecord {
         func clean(_ s: String) -> String {
             LogRedactor.redact(s, homePath: homePath, username: username)
         }
         var copy = self
+        copy.appName = clean(copy.appName)
+        copy.prefixName = copy.prefixName.map(clean)
+        copy.failureMessage = copy.failureMessage.map(clean)
+        if let module = copy.signals?.missingModule { copy.signals?.missingModule = clean(module) }
         copy.executablePath = clean(copy.executablePath)
         copy.prefixPath = clean(copy.prefixPath)
         copy.runtime.rootPath = clean(copy.runtime.rootPath)
         copy.launch.executable = clean(copy.launch.executable)
-        copy.launch.arguments = copy.launch.arguments.map(clean)
+        copy.launch.arguments = LogRedactor.redactArguments(copy.launch.arguments, clean: clean)
+        copy.launch.notes = copy.launch.notes.map(clean)
         copy.launch.workingDirectory = copy.launch.workingDirectory.map(clean)
-        copy.launch.environment = Dictionary(uniqueKeysWithValues: copy.launch.environment.map { key, value in
-            if LogRedactor.isSensitiveEnvironmentKey(key) {
-                return (key, "<redacted>")
-            }
-            let combined = clean("\(key)=\(value)")
-            let prefix = "\(key)="
-            let cleanedValue = combined.hasPrefix(prefix) ? String(combined.dropFirst(prefix.count)) : clean(value)
-            return (key, cleanedValue)
-        })
+        copy.launch.environment = LogRedactor.redactEnvironment(copy.launch.environment, clean: clean)
+        copy.annotations = copy.annotations.map { annotation in
+            var item = annotation
+            item.note = clean(item.note)
+            item.tags = item.tags.map(clean)
+            item.author = item.author.map(clean)
+            return item
+        }
         copy.paths = SessionArtifactPaths(
             sessionDirectory: clean(copy.paths.sessionDirectory),
             logPath: clean(copy.paths.logPath),
@@ -368,6 +380,7 @@ public struct SessionStore: Sendable {
             durationSec: nil,
             status: .running,
             pid: pid,
+            pidStartMicros: pid.flatMap(SteamGameTarget.birth),
             supervisorPID: supervisorPID,
             exitCode: nil,
             signal: nil,
@@ -390,8 +403,10 @@ public struct SessionStore: Sendable {
     }
 
     public func updatePID(_ pid: Int32, for sessionID: String) {
+        let startMicros = SteamGameTarget.birth(pid)
         _ = try? mutateRecord(sessionID: sessionID) { rec in
             rec.pid = pid
+            rec.pidStartMicros = startMicros
         }
     }
 
@@ -448,6 +463,20 @@ public struct SessionStore: Sendable {
             if let thermalPeak { rec.thermalPeak = SessionTelemetryPayload.thermalStateName(thermalPeak) }
             if let lowPowerMode { rec.lowPowerMode = lowPowerMode }
             if let onBattery { rec.onBattery = onBattery }
+            // CLI and shortcut callers report a final reading. Keep earlier peaks from the prefix.
+            if rec.origin == .cli || rec.origin == .hostShortcut {
+                let thermalOrder = ["nominal", "fair", "serious", "critical"]
+                let samples = Self.loadSamples(at: URL(fileURLWithPath: rec.paths.samplesPath))
+                for sample in samples {
+                    rec.peakRamBytes = max(rec.peakRamBytes ?? 0, sample.residentBytes)
+                    if let level = thermalOrder.firstIndex(of: sample.thermalState),
+                       level > (thermalOrder.firstIndex(of: rec.thermalPeak ?? "") ?? -1) {
+                        rec.thermalPeak = sample.thermalState
+                    }
+                    rec.lowPowerMode = rec.lowPowerMode == true || sample.lowPowerMode
+                    rec.onBattery = rec.onBattery == true || sample.onBattery
+                }
+            }
             if let metrics { rec.metrics = metrics }
             if let signals { rec.signals = signals }
 
@@ -478,7 +507,8 @@ public struct SessionStore: Sendable {
         author: String? = nil
     ) throws -> SessionRecord {
         let entry = SessionAnnotation(verdict: verdict, note: note, tags: tags, author: author)
-        return try mutateRecord(sessionID: sessionID) { rec in
+        let id = sessionID == "latest" ? try get(sessionID: sessionID, reconcileRunning: false).sessionID : sessionID
+        return try mutateRecord(sessionID: id) { rec in
             rec.annotations.append(entry)
         }
     }
@@ -555,7 +585,10 @@ public struct SessionStore: Sendable {
 
     public func readSamples(sessionID: String) throws -> [SessionSample] {
         let record = try get(sessionID: sessionID, reconcileRunning: false)
-        let url = URL(fileURLWithPath: record.paths.samplesPath)
+        return Self.loadSamples(at: URL(fileURLWithPath: record.paths.samplesPath))
+    }
+
+    private static func loadSamples(at url: URL) -> [SessionSample] {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -609,9 +642,11 @@ public struct SessionStore: Sendable {
         )
     }
 
-    public func diff(from fromID: String, to toID: String) throws -> SessionDiff {
-        let a = try get(sessionID: fromID)
-        let b = try get(sessionID: toID)
+    public func diff(from fromID: String, to toID: String, redact: Bool = false) throws -> SessionDiff {
+        let originalA = try get(sessionID: fromID)
+        let originalB = try get(sessionID: toID)
+        let a = redact ? originalA.redacted() : originalA
+        let b = redact ? originalB.redacted() : originalB
 
         func addChange(_ list: inout [SessionDiff.FieldChange], _ field: String, _ lhs: String?, _ rhs: String?) {
             if lhs != rhs {
@@ -652,7 +687,8 @@ public struct SessionStore: Sendable {
             switch (envA[key], envB[key]) {
             case (nil, let v?): envAdded[key] = v
             case (let v?, nil): envRemoved[key] = v
-            case (let l?, let r?) where l != r:
+            // Preserve the fact that a value changed even when both values become "<redacted>".
+            case (let l?, let r?) where originalA.launch.environment[key] != originalB.launch.environment[key]:
                 envChanged.append(SessionDiff.FieldChange(field: key, from: l, to: r))
             default: break
             }
@@ -693,7 +729,7 @@ public struct SessionStore: Sendable {
             environmentAdded: envAdded,
             environmentRemoved: envRemoved,
             environmentChanged: envChanged,
-            argumentsChanged: a.launch.arguments != b.launch.arguments,
+            argumentsChanged: originalA.launch.arguments != originalB.launch.arguments,
             fromArguments: a.launch.arguments,
             toArguments: b.launch.arguments,
             outcomeChanges: outcomeChanges,

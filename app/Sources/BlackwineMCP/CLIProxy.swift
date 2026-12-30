@@ -2,6 +2,7 @@
 
 import BlackwineCore
 import Foundation
+import Synchronization
 
 struct ProxyConfig: Sendable {
     let cliURL: URL
@@ -81,12 +82,22 @@ enum CLIProxy {
             )
         }
 
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while process.isRunning && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.02)
+        // Drain both pipes as the CLI runs. Waiting for exit first deadlocks
+        // when a session history or memory response fills the pipe buffer.
+        let readers = DispatchGroup()
+        let stdoutData = Mutex(Data())
+        let stderrData = Mutex(Data())
+        DispatchQueue.global().async(group: readers) {
+            let bytes = outPipe.fileHandleForReading.readDataToEndOfFile()
+            stdoutData.withLock { $0 = bytes }
         }
-        if process.isRunning {
-            process.terminate()
+        DispatchQueue.global().async(group: readers) {
+            let bytes = errPipe.fileHandleForReading.readDataToEndOfFile()
+            stderrData.withLock { $0 = bytes }
+        }
+        DispatchQueue.global().async(group: readers) { process.waitUntilExit() }
+        if readers.wait(timeout: .now() + timeoutSeconds) == .timedOut {
+            if process.isRunning { process.terminate() }
             return ProxyResult(
                 exitCode: 124,
                 output: "blackwinectl timed out after \(Int(timeoutSeconds))s.",
@@ -94,10 +105,8 @@ enum CLIProxy {
             )
         }
 
-        let stdoutData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let stderrData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        let stdout = String(decoding: stdoutData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        let stderr = String(decoding: stderrData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let stdout = stdoutData.withLock { String(decoding: $0, as: UTF8.self) }.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stderr = stderrData.withLock { String(decoding: $0, as: UTF8.self) }.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let body = stdout.isEmpty ? stderr : stdout
         return ProxyResult(

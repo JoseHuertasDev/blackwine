@@ -105,6 +105,7 @@ public enum AgentIntegrationInstaller {
         public var bundledSkillPath: String?
         public var installedSymlinkPath: String
         public var installedAliasPath: String
+        /// Both links point to this CLI. A terminal's PATH may differ from the app's.
         public var isInstalledOnPath: Bool
         public var resolvedSymlinkTarget: String?
 
@@ -183,11 +184,32 @@ public enum AgentIntegrationInstaller {
         return candidates.first { fileManager.fileExists(atPath: $0.path) }
     }
 
+    private static func cliTarget(_ source: URL?, fileManager: FileManager) -> URL? {
+        guard let binary = source ?? locateBinary(named: "blackwinectl", fileManager: fileManager) else { return nil }
+        let target = binary.resolvingSymlinksInPath()
+        guard fileManager.isExecutableFile(atPath: target.path),
+              (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return nil }
+        return target
+    }
+
+    private enum LinkState { case missing, installed, occupied }
+
+    private static func linkState(at link: URL, target: URL) -> LinkState {
+        var info = stat()
+        if lstat(link.path, &info) != 0 {
+            return errno == ENOENT ? .missing : .occupied
+        }
+        guard info.st_mode & S_IFMT == S_IFLNK,
+              link.resolvingSymlinksInPath().path == target.path else { return .occupied }
+        return .installed
+    }
+
     public static func status(
         installDirectory: URL = defaultInstallDirectory,
+        sourceBinary: URL? = nil,
         fileManager: FileManager = .default
     ) -> CLIStatus {
-        let cli = locateBinary(named: "blackwinectl", fileManager: fileManager)
+        let cli = cliTarget(sourceBinary, fileManager: fileManager)
         let mcp = locateBinary(named: "blackwine-mcp", fileManager: fileManager)
         let mcpb = locateResource(relativePath: "BlackWine.mcpb", fileManager: fileManager)
         let skill = locateResource(relativePath: "skills/blackwine/SKILL.md", fileManager: fileManager)
@@ -196,8 +218,9 @@ public enum AgentIntegrationInstaller {
         let aliasURL = installDirectory.appendingPathComponent("blackwine")
         let dest = (try? fileManager.destinationOfSymbolicLink(atPath: aliasURL.path))
             ?? (try? fileManager.destinationOfSymbolicLink(atPath: linkURL.path))
-        let aliasOK = fileManager.isExecutableFile(atPath: aliasURL.path)
-        let ctlOK = fileManager.isExecutableFile(atPath: linkURL.path)
+        let installed = cli.map { target in
+            [aliasURL, linkURL].allSatisfy { linkState(at: $0, target: target) == .installed }
+        } ?? false
         return CLIStatus(
             bundledCLIPath: cli?.path,
             bundledMCPPath: mcp?.path,
@@ -205,7 +228,7 @@ public enum AgentIntegrationInstaller {
             bundledSkillPath: skill?.path,
             installedSymlinkPath: linkURL.path,
             installedAliasPath: aliasURL.path,
-            isInstalledOnPath: aliasOK && ctlOK,
+            isInstalledOnPath: installed,
             resolvedSymlinkTarget: dest
         )
     }
@@ -216,18 +239,33 @@ public enum AgentIntegrationInstaller {
         sourceBinary: URL? = nil,
         fileManager: FileManager = .default
     ) throws -> URL {
-        guard let target = sourceBinary ?? locateBinary(named: "blackwinectl", fileManager: fileManager) else {
-            throw BlackwineError.executableNotFound(path: "blackwinectl")
+        guard let target = cliTarget(sourceBinary, fileManager: fileManager) else {
+            throw BlackwineError.executableNotFound(path: sourceBinary?.path ?? "blackwinectl")
         }
         try fileManager.createDirectory(at: installDirectory, withIntermediateDirectories: true)
-        for name in ["blackwine", "blackwinectl"] {
-            let linkURL = installDirectory.appendingPathComponent(name)
-            if fileManager.fileExists(atPath: linkURL.path) || (try? fileManager.destinationOfSymbolicLink(atPath: linkURL.path)) != nil {
-                try fileManager.removeItem(at: linkURL)
+        let alias = installDirectory.appendingPathComponent("blackwine")
+        let links = [alias, installDirectory.appendingPathComponent("blackwinectl")]
+        // Check both names before creating either. Even a dangling link may belong to the user.
+        let missing = try links.filter { link in
+            switch linkState(at: link, target: target) {
+            case .missing: return true
+            case .installed: return false
+            case .occupied:
+                throw BlackwineError.installFailed(L10n.t(
+                    en: "Another item already uses \(link.path). Check it in Finder before trying again.",
+                    es: "Ya existe otro elemento en \(link.path). Revisalo en Finder antes de volver a intentarlo."
+                ))
             }
-            try fileManager.createSymbolicLink(at: linkURL, withDestinationURL: target)
         }
-        return installDirectory.appendingPathComponent("blackwine")
+        // Create only. If another installer races us, never unlink an entry to roll back.
+        for link in missing {
+            do {
+                try fileManager.createSymbolicLink(at: link, withDestinationURL: target)
+            } catch {
+                guard linkState(at: link, target: target) == .installed else { throw error }
+            }
+        }
+        return alias
     }
 
     public static func mcpClientConfigJSON(mcpBinaryPath: String? = nil) -> String {

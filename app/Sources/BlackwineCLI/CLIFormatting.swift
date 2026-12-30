@@ -112,10 +112,10 @@ struct CLIContext {
             if createSharedIfMissing {
                 return try prefixManager.sharedWindowsPrefix(runtimeID: runtimeID)
             }
-            if let first = prefixes.first {
+            if reference == nil, let first = prefixes.first {
                 return first
             }
-            throw BlackwineError.notFound("No BlackWine prefixes initialized yet.")
+            throw BlackwineError.notFound("No shared Windows prefix found. Use 'prefixes list' to select a prefix by ID.")
         }
         if let id = UUID(uuidString: ref), let match = prefixes.first(where: { $0.id == id }) {
             return match

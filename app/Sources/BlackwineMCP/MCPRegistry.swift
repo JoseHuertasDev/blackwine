@@ -89,7 +89,7 @@ enum MCPRegistry {
             uri: "blackwine://memory",
             name: "Shared Agent Memory",
             description: "Persistent local notes, facts, experiments, working configs, and ruled-out paths shared across agents and sessions.",
-            cliArgs: { _ in ["memory", "list"] }
+            cliArgs: { cfg in ["memory", "list"] + redactionFlags(cfg) }
         ),
     ]
 
@@ -313,15 +313,14 @@ enum MCPRegistry {
                     "app": prop("string", "Filter by app UUID or name."),
                     "running_only": prop("boolean", "Only list currently running sessions."),
                     "limit": prop("integer", "Maximum number of sessions to return (default: 25)."),
-                    "redact": prop("boolean", "Redact paths, usernames, and secret env vars (defaults to BlackWine MCP setting, true by default)."),
+                    "redact": prop("boolean", "Enable additional redaction. Setting false cannot turn off BlackWine’s redaction preference."),
                 ]
             ),
             buildArgs: { args, cfg in
-                var cmd = ["sessions", "list"]
+                var cmd = ["sessions", "list"] + redactionFlags(cfg, args)
                 if let a = optionalString(args, "app") { cmd += ["--app", a] }
                 if optionalBool(args, "running_only") == true { cmd.append("--running") }
                 if let n = optionalInt(args, "limit") { cmd += ["--limit", String(n)] }
-                if (optionalBool(args, "redact") ?? cfg.redactLogs) { cmd.append("--redact") }
                 return cmd
             }
         ),
@@ -332,13 +331,11 @@ enum MCPRegistry {
             inputSchema: schema(
                 properties: [
                     "session_id": prop("string", "Session ID or 'latest' (default: latest)."),
-                    "redact": prop("boolean", "Redact paths, usernames, and secret env vars (defaults to BlackWine MCP setting, true by default)."),
+                    "redact": prop("boolean", "Enable additional redaction. Setting false cannot turn off BlackWine’s redaction preference."),
                 ]
             ),
             buildArgs: { args, cfg in
-                var cmd = ["sessions", "get", optionalString(args, "session_id") ?? "latest"]
-                if (optionalBool(args, "redact") ?? cfg.redactLogs) { cmd.append("--redact") }
-                return cmd
+                ["sessions", "get"] + redactionFlags(cfg, args) + [optionalString(args, "session_id") ?? "latest"]
             }
         ),
         MCPToolSpec(
@@ -352,8 +349,10 @@ enum MCPRegistry {
                 ],
                 required: ["from_session_id", "to_session_id"]
             ),
-            buildArgs: { args, _ in
-                ["sessions", "diff", try requireString(args, "from_session_id"), try requireString(args, "to_session_id")]
+            buildArgs: { args, cfg in
+                ["sessions", "diff"] + redactionFlags(cfg) + [
+                    try requireString(args, "from_session_id"), try requireString(args, "to_session_id"),
+                ]
             }
         ),
         MCPToolSpec(
@@ -370,8 +369,8 @@ enum MCPRegistry {
                 ],
                 required: ["session_id"]
             ),
-            buildArgs: { args, _ in
-                var cmd = ["sessions", "annotate", try requireString(args, "session_id")]
+            buildArgs: { args, cfg in
+                var cmd = ["sessions", "annotate"] + redactionFlags(cfg) + [try requireString(args, "session_id")]
                 if let v = optionalString(args, "verdict") { cmd += ["--verdict", v] }
                 if let v = optionalString(args, "note") { cmd += ["--note", v] }
                 for t in optionalStringArray(args, "tags") { cmd += ["--tag", t] }
@@ -388,14 +387,13 @@ enum MCPRegistry {
                     "session_id": prop("string", "Session ID or 'latest' (default: latest)."),
                     "tail": prop("integer", "Number of trailing lines to return (default: 200)."),
                     "grep": prop("string", "Case-insensitive substring filter."),
-                    "redact": prop("boolean", "Redact paths, usernames, and secret tokens (defaults to BlackWine MCP setting, true by default)."),
+                    "redact": prop("boolean", "Enable additional redaction. Setting false cannot turn off BlackWine’s redaction preference."),
                 ]
             ),
             buildArgs: { args, cfg in
-                var cmd = ["logs", optionalString(args, "session_id") ?? "latest"]
+                var cmd = ["logs"] + redactionFlags(cfg, args) + [optionalString(args, "session_id") ?? "latest"]
                 if let n = optionalInt(args, "tail") { cmd += ["--tail", String(n)] }
                 if let g = optionalString(args, "grep") { cmd += ["--grep", g] }
-                if (optionalBool(args, "redact") ?? cfg.redactLogs) { cmd.append("--redact") }
                 return cmd
             }
         ),
@@ -428,8 +426,8 @@ enum MCPRegistry {
                     "tag": prop("string", "Optional tag filter."),
                 ]
             ),
-            buildArgs: { args, _ in
-                var cmd = ["memory", "list"]
+            buildArgs: { args, cfg in
+                var cmd = ["memory", "list"] + redactionFlags(cfg)
                 if let v = optionalString(args, "scope") { cmd += ["--scope", v] }
                 if let v = optionalString(args, "kind") { cmd += ["--kind", v] }
                 if let v = optionalString(args, "tag") { cmd += ["--tag", v] }
@@ -447,8 +445,8 @@ enum MCPRegistry {
                 ],
                 required: ["query"]
             ),
-            buildArgs: { args, _ in
-                var cmd = ["memory", "search", try requireString(args, "query")]
+            buildArgs: { args, cfg in
+                var cmd = ["memory", "search"] + redactionFlags(cfg) + [try requireString(args, "query")]
                 if let v = optionalString(args, "scope") { cmd += ["--scope", v] }
                 return cmd
             }
@@ -464,8 +462,8 @@ enum MCPRegistry {
                 ],
                 required: ["app"]
             ),
-            buildArgs: { args, _ in
-                var cmd = ["memory", "context", "--app", try requireString(args, "app")]
+            buildArgs: { args, cfg in
+                var cmd = ["memory", "context"] + redactionFlags(cfg) + ["--app", try requireString(args, "app")]
                 if let n = optionalInt(args, "sessions") { cmd += ["--sessions", String(n)] }
                 return cmd
             }
@@ -486,9 +484,8 @@ enum MCPRegistry {
                 ],
                 required: ["scope", "kind", "title", "body"]
             ),
-            buildArgs: { args, _ in
-                var cmd = [
-                    "memory", "add",
+            buildArgs: { args, cfg in
+                var cmd = ["memory", "add"] + redactionFlags(cfg) + [
                     "--scope", try requireString(args, "scope"),
                     "--kind", try requireString(args, "kind"),
                     "--title", try requireString(args, "title"),
@@ -516,8 +513,8 @@ enum MCPRegistry {
                 ],
                 required: ["id"]
             ),
-            buildArgs: { args, _ in
-                var cmd = ["memory", "update", try requireString(args, "id")]
+            buildArgs: { args, cfg in
+                var cmd = ["memory", "update"] + redactionFlags(cfg) + [try requireString(args, "id")]
                 if let v = optionalString(args, "scope") { cmd += ["--scope", v] }
                 if let v = optionalString(args, "kind") { cmd += ["--kind", v] }
                 if let v = optionalString(args, "title") { cmd += ["--title", v] }
@@ -562,7 +559,7 @@ enum MCPRegistry {
         ),
         MCPToolSpec(
             name: "bw_launch",
-            description: "Launch a BlackWine library app detached and return its session_id, PID, and log/metrics paths immediately.",
+            description: "Launch a BlackWine library app detached and return data.sessionID, PID, and log/metrics paths. Steam shortcuts delegate to Steam and do not provide a detached session.",
             isWrite: true, isDestructive: false, isIdempotent: false,
             inputSchema: schema(
                 properties: [
@@ -592,7 +589,7 @@ enum MCPRegistry {
                     "cwd": prop("string", "Optional working directory."),
                     "env": dictProp("Optional KEY:VALUE env overrides."),
                     "arguments": arrayProp("string", "Arguments passed to the Windows executable/installer."),
-                    "detach": prop("boolean", "Run detached and return session_id immediately (default: true)."),
+                    "detach": prop("boolean", "Run detached and return data.sessionID (default: true)."),
                 ],
                 required: ["executable_path"]
             ),
@@ -648,6 +645,9 @@ enum MCPRegistry {
                 ]
             ),
             buildArgs: { args, _ in
+                guard ["session_id", "app", "prefix"].filter({ args[$0] != nil }).count == 1 else {
+                    throw MCPValidationError.invalidParameter("target", "Specify exactly one of session_id, app or prefix.")
+                }
                 var cmd = ["stop"]
                 if let s = optionalString(args, "session_id") {
                     cmd.append(s)
@@ -729,6 +729,11 @@ enum MCPRegistry {
     }
 
     // MARK: - Schema & parameter helpers
+
+    // Place the policy before user-supplied arguments. A tool can request more privacy, never less.
+    private static func redactionFlags(_ config: ProxyConfig, _ args: [String: Any] = [:]) -> [String] {
+        config.redactLogs || optionalBool(args, "redact") == true ? ["--redact"] : []
+    }
 
     private static func schema(properties: [String: Any], required: [String] = []) -> [String: Any] {
         var obj: [String: Any] = [

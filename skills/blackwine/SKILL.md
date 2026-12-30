@@ -17,16 +17,19 @@ Do **not** treat BlackWine like CrossOver, Whisky, Wineskin, or Apple Game Porti
 Always ground yourself in the live machine state before acting:
 
 ```sh
-blackwine explain all --json
+blackwine explain overview --json
 blackwine runtime --json
 blackwine system --json
 ```
 
 (Both `blackwine` and `blackwinectl` invoke the exact same CLI; run `blackwine <command> --help` for flags and examples. When connected via Desktop MCP instead of a shell, read `blackwine://architecture`, `blackwine://runtime`, `blackwine://system`, or call `bw_explain`, `bw_runtime`, `bw_system`.)
 
+Use `blackwine explain repos --json` for revisions, or `explain all --json` for the full reference.
+In Settings → Connect an AI assistant, choose Claude Desktop, Terminal, or Other MCP clients. Desktop needs no shell links. Test the connection with `bw_runtime`. The default MCP mode allows inspection only. Terminal commands use the caller’s permissions.
+
 ## Composable Primitives (`blackwine` / `blackwinectl`)
 
-Every command supports `--json` returning `{ "schema_version": 1, "ok": true, "data": ... }`. `BlackWine.app` reloads changes live — you do not need to close the GUI.
+Every command supports `--json` returning `{ "schema_version": 1, "ok": true, "data": ... }`. `BlackWine.app` reloads library and settings changes live — you do not need to close the GUI.
 
 ### 1. Inspect the installed ecosystem
 - `blackwinectl apps list --json` / `apps get <id|name> --json` — managed apps + auto-discovered store games (Steam, Epic, GOG, EA, Ubisoft).
@@ -39,14 +42,16 @@ Every command supports `--json` returning `{ "schema_version": 1, "ok": true, "d
 ### 2. Read persistent session history & shared memory before experimenting
 - `blackwinectl memory context --app <id|name> --json` — returns app config + app/game memories + global memories + recent sessions in one call.
 - `blackwinectl memory list|search|add|update|delete` — persistent knowledge shared across Claude Code, Claude Desktop, Codex, Gemini CLI, etc.
-- `blackwinectl sessions list|get|diff|annotate` — every GUI, shortcut, and CLI launch is stored under `Sessions/<id>/` with exact runtime commits, resolved env, logs, Mullion metrics (`metrics.json`), and periodic RAM/thermal/process samples (`samples.jsonl`).
+- `blackwinectl sessions list|get|diff|annotate` — tracked GUI, shortcut, and CLI launches are stored under `Sessions/<id>/` with exact runtime commits, resolved env, logs, Mullion metrics (`metrics.json`), and periodic RAM/thermal/process samples (`samples.jsonl`).
 - `blackwinectl logs <session-id|latest> --tail 200 [--grep PAT] --json`
 - `blackwinectl metrics <session-id|latest> --samples --json`
 - `blackwinectl sessions diff <id-a> <id-b> --json` — pure factual diff of commits, env, args, graphics, outcome, and metric deltas.
 
 ### 3. Preview, configure, install, and run cleanly
 - **Preview without side effects:** `blackwinectl launch <app> --dry-run [--env K=V] [--arg ...] --json` shows the exact Wine command and every injected FEX/Mullion/pre-M4 env var without modifying disk.
-- **Launch & observe:** `blackwinectl launch <app> --detach --json` returns `session_id`, `pid`, `logPath`, and `metricsPath` immediately so you can watch `ps`, `logs`, and `metrics`.
+- **Launch & observe:** `blackwinectl launch <app> --detach --json` returns `data.sessionID`, `pid`, `logPath`, and `metricsPath` immediately so you can watch `ps`, `logs`, and `metrics`.
+  - Pass `data.sessionID` as `session_id` to MCP tools. Prefer this ID over `latest` when multiple sessions might be active.
+  - Steam shortcuts delegate to Steam. Their preview identifies the route only. They can block until exit and do not provide detached session tracking or per-launch overrides.
 - **Installers & Wine utilities:**
   - `blackwinectl run <installer.exe|msi> [--prefix shared] [--cwd ...] [--env K=V] [--detach] -- [args...]`
   - `blackwinectl wine [--prefix shared] -- reg query ...` (or `msiexec`, `wineboot`, `cmd`) — always uses BlackWine's native ARM64 runtime and managed prefix.
@@ -57,5 +62,5 @@ Every command supports `--json` returning `{ "schema_version": 1, "ok": true, "d
 
 1. **Check prior knowledge first:** read `memory` and `sessions` for the game before changing settings or re-testing ruled-out ideas.
 2. **Verify what actually ran:** check `sessions get <id>` (runtime commits, effective env, `peArch`) and `ps` before drawing conclusions.
-3. **Leave breadcrumbs for the next agent:** after an experiment, annotate the session (`sessions annotate`) and record facts, working configs, or ruled-out paths in `memory add` (linking the `session_id`).
+3. **Leave breadcrumbs for the next agent:** after an experiment, annotate the session (`sessions annotate`) and record facts, working configs, or ruled-out paths in `memory add` (linking the returned session ID).
 4. **Respect user intent:** if the user only asks to open a game or inspect what happened, do not silently mutate app configs or run unrequested trials.

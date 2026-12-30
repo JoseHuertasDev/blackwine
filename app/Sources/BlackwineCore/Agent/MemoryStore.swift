@@ -42,6 +42,19 @@ public struct MemoryEntry: Codable, Identifiable, Equatable, Sendable {
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
+
+    public func redacted() -> MemoryEntry {
+        func clean(_ text: String) -> String { LogRedactor.redact(text) }
+        var copy = self
+        copy.scope = clean(scope)
+        copy.kind = clean(kind)
+        copy.title = clean(title)
+        copy.body = clean(body)
+        copy.tags = tags.map(clean)
+        copy.author = author.map(clean)
+        copy.sessionIDs = sessionIDs.map(clean)
+        return copy
+    }
 }
 
 public struct AppMemoryContext: Codable, Equatable, Sendable {
@@ -49,6 +62,31 @@ public struct AppMemoryContext: Codable, Equatable, Sendable {
     public var appMemories: [MemoryEntry]
     public var globalMemories: [MemoryEntry]
     public var recentSessions: [SessionRecord]
+
+    public func redacted() -> AppMemoryContext {
+        func clean(_ text: String) -> String { LogRedactor.redact(text) }
+        func cleanURL(_ url: URL) -> URL {
+            let path = clean(url.path)
+            // A relative file URL would reintroduce the caller's working directory.
+            return URL(fileURLWithPath: path.hasPrefix("/") ? path : "/" + path, isDirectory: url.hasDirectoryPath)
+        }
+        var output = app
+        output.name = clean(app.name)
+        output.folder = cleanURL(app.folder)
+        output.executableRelativePath = clean(app.executableRelativePath)
+        output.workingDirectory = app.workingDirectory.map(cleanURL)
+        output.iconPNGPath = app.iconPNGPath.map(cleanURL)
+        output.shortcutAppPath = app.shortcutAppPath.map(cleanURL)
+        output.arguments = LogRedactor.redactArguments(app.arguments, clean: clean)
+        output.environment = LogRedactor.redactEnvironment(app.environment, clean: clean)
+        output.notes = clean(app.notes)
+        return AppMemoryContext(
+            app: output,
+            appMemories: appMemories.map { $0.redacted() },
+            globalMemories: globalMemories.map { $0.redacted() },
+            recentSessions: recentSessions.map { $0.redacted() }
+        )
+    }
 }
 
 /// Cross-process safe local memory store under `<supportDirectory>/Memory/entries.json`.

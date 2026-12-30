@@ -590,14 +590,24 @@ final class AppModel: ObservableObject {
         cliStatus = AgentIntegrationInstaller.status()
     }
 
-    func installCLITool() {
+    func saveAgentPreference(_ key: WritableKeyPath<AppSettings, Bool>, value: Bool) {
+        // Publish only a persisted change. The MCP server reads this file on each request.
         do {
-            let link = try AgentIntegrationInstaller.installCLISymlink()
-            refreshAgentStatus()
-            toastMessage = t(
-                en: "Installed CLI at \(link.path)",
-                es: "CLI instalada en \(link.path)"
+            settings = try settingsStore.updateLocked(default: settings) { $0[keyPath: key] = value }
+            StoreChangeNotifier.post(.settings)
+        } catch {
+            settings = settingsStore.load(default: settings)
+            alert = UserAlert(
+                title: t(en: "Could not save MCP permissions", es: "No se pudieron guardar los permisos de MCP"),
+                message: error.localizedDescription
             )
+        }
+    }
+
+    func installCLITool() {
+        defer { refreshAgentStatus() }
+        do {
+            try AgentIntegrationInstaller.installCLISymlink()
         } catch {
             alert = UserAlert(
                 title: t(en: "Could not install blackwinectl", es: "No se pudo instalar blackwinectl"),
@@ -608,27 +618,42 @@ final class AppModel: ObservableObject {
 
     func openClaudeDesktopExtension() {
         refreshAgentStatus()
-        guard let mcpbPath = cliStatus.bundledMCPBPath else {
+        // The packaged extension points at this exact application. Don't silently connect a different copy.
+        let installed = URL(fileURLWithPath: "/Applications/BlackWine.app", isDirectory: true)
+        guard Bundle.main.bundleURL.resolvingSymlinksInPath() == installed.resolvingSymlinksInPath(),
+              let mcpbPath = cliStatus.bundledMCPBPath, cliStatus.bundledMCPPath != nil,
+              NSWorkspace.shared.open(URL(fileURLWithPath: mcpbPath)) else {
             alert = UserAlert(
-                title: t(en: "Extension not bundled in this dev build", es: "Extensión no incluida en esta build"),
+                title: t(en: "Could not open the extension", es: "No se pudo abrir la extensión"),
                 message: t(
-                    en: "Use Copy MCP Config or build the app with scripts/build-app.sh to generate BlackWine.mcpb.",
-                    es: "Usá Copiar configuración MCP o compilá la app con scripts/build-app.sh para generar BlackWine.mcpb."
+                    en: "Check that Claude Desktop is installed and BlackWine.app is in /Applications. You can also copy the configuration from Other MCP clients.",
+                    es: "Verificá que Claude Desktop esté instalado y que BlackWine.app esté en /Applications. También podés copiar la configuración desde Otros clientes MCP."
                 )
             )
             return
         }
-        NSWorkspace.shared.open(URL(fileURLWithPath: mcpbPath))
+        showToast(t(en: "Continue in Claude Desktop", es: "Continuá en Claude Desktop"))
     }
 
     func copyMCPConfigToClipboard() {
-        let json = AgentIntegrationInstaller.mcpClientConfigJSON(mcpBinaryPath: cliStatus.bundledMCPPath)
+        refreshAgentStatus()
+        guard let binary = cliStatus.bundledMCPPath else {
+            alert = UserAlert(
+                title: t(en: "MCP server unavailable", es: "Servidor MCP no disponible"),
+                message: t(en: "Open the full BlackWine app.", es: "Abrí la app completa de BlackWine.")
+            )
+            return
+        }
+        let json = AgentIntegrationInstaller.mcpClientConfigJSON(mcpBinaryPath: binary)
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(json, forType: .string)
-        toastMessage = t(
-            en: "MCP JSON config copied to clipboard",
-            es: "Configuración MCP JSON copiada al portapapeles"
-        )
+        guard NSPasteboard.general.setString(json, forType: .string) else {
+            alert = UserAlert(
+                title: t(en: "Could not copy the configuration", es: "No se pudo copiar la configuración"),
+                message: t(en: "Try copying again.", es: "Volvé a copiarla.")
+            )
+            return
+        }
+        showToast(t(en: "MCP configuration copied", es: "Configuración MCP copiada"))
     }
 
     func acceptTermsAndContinue() {

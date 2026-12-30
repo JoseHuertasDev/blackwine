@@ -6,6 +6,38 @@ import Foundation
 enum ReadCommands {
     // MARK: - explain
 
+    /// Match the Markdown topic selection without changing the full architecture resource.
+    private struct Explanation: Encodable {
+        let topic: BlackwineArchitecture.Topic
+        let doc: BlackwineArchitecture.Document
+
+        enum Keys: String, CodingKey {
+            case topic, summary, notWhatYouMightAssume, stack, repositories, provenance, paths
+            case environmentVariables, prefixModel, graphicsModel, fexModel, limitations
+        }
+
+        func encode(to encoder: Encoder) throws {
+            if topic == .all { return try doc.encode(to: encoder) }
+            var output = encoder.container(keyedBy: Keys.self)
+            try output.encode(topic, forKey: .topic)
+            try output.encode(doc.summary, forKey: .summary)
+            switch topic {
+            case .all: break
+            case .overview: try output.encode(doc.notWhatYouMightAssume, forKey: .notWhatYouMightAssume)
+            case .architecture: try output.encode(doc.stack, forKey: .stack)
+            case .repos:
+                try output.encode(doc.repositories, forKey: .repositories)
+                try output.encode(doc.provenance, forKey: .provenance)
+            case .paths: try output.encode(doc.paths, forKey: .paths)
+            case .env: try output.encode(doc.environmentVariables, forKey: .environmentVariables)
+            case .prefix: try output.encode(doc.prefixModel, forKey: .prefixModel)
+            case .graphics: try output.encode(doc.graphicsModel, forKey: .graphicsModel)
+            case .fex: try output.encode(doc.fexModel, forKey: .fexModel)
+            case .limitations: try output.encode(doc.limitations, forKey: .limitations)
+            }
+        }
+    }
+
     static func runExplain(args: [String], ctx: CLIContext) {
         do {
             let parsed = try ParsedArgs.parse(args)
@@ -25,7 +57,7 @@ enum ReadCommands {
                 shortcutsDirectory: AppSettings.shortcutsDirectory,
                 runtime: runtime
             )
-            CLIOutput.emit(doc, json: ctx.json) {
+            CLIOutput.emit(Explanation(topic: topic, doc: doc), json: ctx.json) {
                 BlackwineArchitecture.renderMarkdown(doc, topic: topic)
             }
         } catch {
