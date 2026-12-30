@@ -181,17 +181,23 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
         signal(SIGTERM, SIG_IGN)
         signal(SIGINT, SIG_IGN)
 
-        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        term.setEventHandler {
-            NSApplication.shared.terminate(nil)
+        // AppKit runs a nested loop while waiting for .terminateLater. Entering
+        // it from a main-queue block prevents our MainActor cleanup from running.
+        // Return from the dispatch source before asking AppKit to terminate.
+        let quit: @Sendable () -> Void = {
+            RunLoop.main.perform(inModes: [.common]) {
+                MainActor.assumeIsolated { NSApplication.shared.terminate(nil) }
+            }
         }
+        let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        term.setEventHandler(handler: quit)
         term.resume()
         termSource = term
 
         let intr = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
         intr.setEventHandler { [weak self] in
             self?.exitCodeToReturn = 130
-            NSApplication.shared.terminate(nil)
+            quit()
         }
         intr.resume()
         intSource = intr
