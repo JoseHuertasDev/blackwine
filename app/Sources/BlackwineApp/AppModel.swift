@@ -10,6 +10,7 @@ enum SidebarSection: Hashable, Identifiable {
     case allApps
     case productivity
     case games
+    case assistants
     case settings
     case steam(UUID)
 
@@ -24,6 +25,7 @@ enum SidebarSection: Hashable, Identifiable {
         case .allApps: return L10n.t(en: "Library", es: "Biblioteca", language: language)
         case .productivity: return L10n.t(en: "Apps", es: "Apps", language: language)
         case .games: return L10n.t(en: "Games", es: "Juegos", language: language)
+        case .assistants: return L10n.t(en: "Assistants", es: "Asistentes", language: language)
         case .settings: return L10n.t(en: "Settings", es: "Ajustes", language: language)
         case .steam: return "Steam"
         }
@@ -38,6 +40,7 @@ enum SidebarSection: Hashable, Identifiable {
         case .allApps: return L10n.t(en: "Library", es: "Biblioteca", language: language)
         case .productivity: return L10n.t(en: "Apps", es: "Apps", language: language)
         case .games: return L10n.t(en: "Games", es: "Juegos", language: language)
+        case .assistants: return L10n.t(en: "Assistants", es: "Asistentes", language: language)
         case .settings: return L10n.t(en: "Settings", es: "Ajustes", language: language)
         case .steam: return "Steam"
         }
@@ -48,6 +51,7 @@ enum SidebarSection: Hashable, Identifiable {
         case .allApps: return "square.grid.2x2"
         case .productivity: return "macwindow"
         case .games: return "gamecontroller"
+        case .assistants: return "bubble.left.and.bubble.right"
         case .settings: return "gearshape"
         case .steam: return "square.stack.3d.up.fill"
         }
@@ -175,9 +179,13 @@ private final class SessionMonitor: @unchecked Sendable {
 
 @MainActor
 final class AppModel: ObservableObject {
+    @Published var assistantClient: AgentClient = .mcp(.claude)
+    @Published var assistantReplies: [MCPConnector.Client: Date] = [:]
+    @Published var assistantExampleApp: String?
     @Published var section: SidebarSection = .allApps {
         didSet {
             if section != oldValue { searchQuery = ""; selectedAppID = nil }
+            if section != .assistants { assistantExampleApp = nil }
         }
     }
     @Published var apps: [WindowsApp] = []
@@ -511,7 +519,7 @@ final class AppModel: ObservableObject {
         case .allApps: base = allVisibleApps
         case .productivity: base = allVisibleApps.filter { $0.kind == .application }
         case .games: base = allVisibleApps.filter { $0.kind == .game }
-        case .settings: base = []
+        case .settings, .assistants: base = []
         case .steam: base = []
         }
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -626,8 +634,8 @@ final class AppModel: ObservableObject {
             alert = UserAlert(
                 title: t(en: "Could not open the extension", es: "No se pudo abrir la extensión"),
                 message: t(
-                    en: "Check that Claude Desktop is installed and BlackWine.app is in /Applications. You can also copy the configuration from Other MCP clients.",
-                    es: "Verificá que Claude Desktop esté instalado y que BlackWine.app esté en /Applications. También podés copiar la configuración desde Otros clientes MCP."
+                    en: "Check that Claude Desktop is installed and BlackWine.app is in /Applications. You can also copy the configuration from Other.",
+                    es: "Verificá que Claude Desktop esté instalado y que BlackWine.app esté en /Applications. También podés copiar la configuración desde Otros."
                 )
             )
             return

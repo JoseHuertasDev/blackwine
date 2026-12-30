@@ -7,10 +7,8 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private enum AgentClient { case claude, terminal, other }
-    private enum Destination { case engine, assistants, about }
+    private enum Destination { case engine, about }
     @State private var position = ScrollPosition(idType: Destination.self)
-    @State private var agentClient: AgentClient = .claude
     @State private var showDeveloperDetails = false
 
     private var appVersionLabel: String {
@@ -36,7 +34,8 @@ struct SettingsView: View {
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
                     sectionLink(model.t(en: "Engine", es: "Motor"), .engine)
-                    sectionLink(model.t(en: "AI assistants", es: "Asistentes de IA"), .assistants)
+                    Button(model.t(en: "Assistants", es: "Asistentes")) { model.section = .assistants }
+                        .buttonStyle(.link)
                     sectionLink(model.t(en: "About", es: "Acerca de"), .about)
                 }
 
@@ -163,8 +162,6 @@ struct SettingsView: View {
                 }
 
                 if model.isSystemReady { readiness.id(Destination.engine) }
-
-                agentSettings.id(Destination.assistants)
 
                 about.id(Destination.about)
 
@@ -471,176 +468,6 @@ struct SettingsView: View {
         )
     }
 
-    private var agentSettings: some View {
-        BWSurfaceCard {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(model.t(en: "Connect an AI assistant", es: "Conectá tu asistente de IA"))
-                        .font(BWTypography.title)
-                    Text(model.t(
-                        en: "Ask your assistant to review a game’s last session or check how BlackWine runs it.",
-                        es: "Pedile que revise la última sesión de un juego o cómo lo ejecuta BlackWine."
-                    ))
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                }
-
-                Picker(model.t(en: "Assistant client", es: "Cliente del asistente"), selection: $agentClient) {
-                    Text("Claude Desktop").tag(AgentClient.claude)
-                    Text("Terminal").tag(AgentClient.terminal)
-                    Text(model.t(en: "Other MCP clients", es: "Otros clientes MCP")).tag(AgentClient.other)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-
-                Group {
-                    if agentClient == .terminal {
-                        terminalSetup
-                    } else {
-                        desktopSetup
-                    }
-                }
-                .id(agentClient)
-                .transition(.opacity)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(20)
-        }
-        .animation(reduceMotion ? nil : BWMotion.hoverSpring, value: agentClient)
-        .onAppear { model.refreshAgentStatus() }
-    }
-
-    private var terminalSetup: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if model.cliStatus.isInstalledOnPath {
-                Label(model.t(en: "Commands linked in ~/.local/bin", es: "Comandos enlazados en ~/.local/bin"),
-                      systemImage: "checkmark.circle")
-                    .font(.headline)
-                Text(model.t(en: "Check the version in Terminal.", es: "Comprobá la versión en Terminal."))
-                HStack {
-                    let command = "blackwine --version"
-                    Text(command).font(.body.monospaced()).textSelection(.enabled)
-                    Spacer()
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        if NSPasteboard.general.setString(command, forType: .string) {
-                            model.showToast(model.t(en: "Command copied", es: "Comando copiado"))
-                        } else {
-                            model.showToast(model.t(en: "Couldn’t copy the command", es: "No se pudo copiar el comando"))
-                        }
-                    } label: {
-                        Label(model.t(en: "Copy", es: "Copiar"), systemImage: "doc.on.doc")
-                    }
-                    .buttonStyle(BWPressButtonStyle(variant: .secondary))
-                }
-                Text(model.t(en: "If Terminal can’t find the command, add ~/.local/bin to your PATH.",
-                             es: "Si Terminal no encuentra el comando, agregá ~/.local/bin a tu PATH."))
-                    .textSelection(.enabled)
-            } else {
-                Text(model.t(
-                    en: "Add blackwine and blackwinectl to ~/.local/bin without an administrator password.",
-                    es: "Agregá blackwine y blackwinectl a ~/.local/bin sin contraseña de administrador."
-                ))
-                Button(model.t(en: "Install commands", es: "Instalar comandos")) {
-                    model.installCLITool()
-                }
-                .buttonStyle(BWPressButtonStyle(variant: .primary))
-            }
-            Text(model.t(
-                en: "Terminal agents use your shell permissions. The MCP settings only apply to desktop clients.",
-                es: "Los agentes de terminal usan tus permisos de consola. Los ajustes de MCP solo se aplican a clientes de escritorio."
-            ))
-            .font(.callout)
-            .foregroundStyle(.secondary)
-        }
-    }
-
-    private var desktopSetup: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label(
-                model.settings.mcpAllowWrites
-                    ? model.t(en: "Changes and execution allowed", es: "Cambios y ejecución permitidos")
-                    : model.t(en: "Read only", es: "Solo lectura"),
-                systemImage: model.settings.mcpAllowWrites ? "pencil" : "eye"
-            )
-            .font(.headline)
-            .foregroundStyle(model.settings.mcpAllowWrites ? BWTheme.warnAmber : Color.primary)
-            .contentTransition(.symbolEffect(.replace))
-            .animation(reduceMotion ? nil : BWMotion.hoverSpring, value: model.settings.mcpAllowWrites)
-            Text(model.t(
-                en: "Connected clients can read your library, sessions, logs and shared notes.",
-                es: "Los clientes conectados pueden leer tu biblioteca, sesiones, registros y notas compartidas."
-            ))
-
-            if agentClient == .claude {
-                Button(model.t(en: "Open extension in Claude…", es: "Abrir extensión en Claude…")) {
-                    model.openClaudeDesktopExtension()
-                }
-                .buttonStyle(BWPressButtonStyle(variant: .primary))
-                Text(model.t(
-                    en: "Confirm in Claude Desktop, then ask it to check which BlackWine runtime is installed.",
-                    es: "Confirmá en Claude Desktop y pedile que consulte qué motor de BlackWine tenés instalado."
-                ))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            } else {
-                Button(model.t(en: "Copy MCP configuration", es: "Copiar configuración MCP")) {
-                    model.copyMCPConfigToClipboard()
-                }
-                .buttonStyle(BWPressButtonStyle(variant: .primary))
-                Text(model.t(
-                    en: "Paste the JSON into your client’s MCP settings, then ask it to check your BlackWine runtime.",
-                    es: "Pegá el JSON en tu cliente MCP y pedile que consulte qué motor usa BlackWine."
-                ))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            }
-
-            Divider()
-            settingToggle(
-                title: model.t(en: "Allow changes and execution", es: "Permitir cambios y ejecución"),
-                subtitle: model.t(
-                    en: "All MCP clients can run installers, start or stop games, edit settings and change or delete notes.",
-                    es: "Todos los clientes MCP podrán ejecutar instaladores, abrir o cerrar juegos, cambiar ajustes y editar o borrar notas."
-                ),
-                isOn: agentPreference(\.mcpAllowWrites)
-            )
-            settingToggle(
-                title: model.t(en: "Hide personal paths", es: "Ocultar rutas personales"),
-                subtitle: model.t(
-                    en: "Hide your macOS username and home folder in MCP logs, sessions and shared notes.",
-                    es: "Oculta tu usuario y carpeta de inicio en registros, sesiones y notas de MCP."
-                ),
-                isOn: agentPreference(\.mcpRedactLogs)
-            )
-        }
-    }
-
-    private func agentPreference(_ key: WritableKeyPath<AppSettings, Bool>) -> Binding<Bool> {
-        Binding(
-            get: { model.settings[keyPath: key] },
-            set: { model.saveAgentPreference(key, value: $0) }
-        )
-    }
-
-    private func settingToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(BWTypography.headline)
-                Text(subtitle)
-                    .font(BWTypography.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Toggle(title, isOn: isOn)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(BWTheme.ember)
-        }
-    }
-
     private func requirementSymbol(_ status: RequirementStatus) -> String {
         switch status {
         case .ok: return "checkmark.circle.fill"
@@ -687,5 +514,25 @@ struct SettingsView: View {
         if rt.hasDXMTD3D12 { items.append("D3D12") }
         if rt.hasWineMetalGL { items.append("WineMetalGL") }
         return items.isEmpty ? "WineD3D" : items.joined(separator: " · ")
+    }
+}
+
+// Shared by Settings and Assistants.
+extension View {
+    func settingToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(BWTypography.headline)
+                Text(subtitle)
+                    .font(BWTypography.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(BWTheme.ember)
+        }
     }
 }

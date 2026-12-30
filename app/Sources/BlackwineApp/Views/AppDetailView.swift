@@ -287,6 +287,13 @@ struct AppDetailView: View {
                         .padding(.leading, 22)
                 }
 
+                Button(model.t(en: "Ask an assistant about this crash…", es: "Consultar con un asistente…")) {
+                    model.assistantExampleApp = app.name
+                    model.section = .assistants
+                }
+                .buttonStyle(.link)
+                .padding(.leading, 22)
+
                 Button(model.t(en: "Copy diagnosis", es: "Copiar diagnóstico")) {
                     NSPasteboard.general.clearContents()
                     if NSPasteboard.general.setString([crash.title, crash.detail, crash.suggestion].joined(separator: "\n"), forType: .string) {

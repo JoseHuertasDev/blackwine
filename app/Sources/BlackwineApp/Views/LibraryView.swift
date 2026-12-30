@@ -198,21 +198,23 @@ struct LibraryView: View {
             BWSurfaceCard {
                 VStack(alignment: .leading, spacing: 18) {
                     entryOption(
-                        symbol: "folder",
-                        title: model.t(en: "Already installed", es: "Ya está instalado"),
-                        subtitle: model.t(en: "Your files stay where they are.", es: "Tus archivos quedan donde están."),
-                        buttonTitle: model.t(en: "Choose Folder or .exe…", es: "Elegir carpeta o .exe…"),
+                        symbol: "doc",
+                        title: model.t(en: "Open a Windows file", es: "Abrí tu archivo de Windows"),
+                        subtitle: model.t(en: "Choose a folder, .exe or .msi.", es: "Elegí una carpeta, un .exe o un .msi."),
+                        buttonTitle: model.t(en: "Choose file…", es: "Elegir archivo…"),
                         variant: .primary,
-                        action: { model.openExistingGamePicker() }
+                        action: { model.openFilePicker() }
                     )
                     Divider()
                     entryOption(
-                        symbol: "shippingbox",
-                        title: model.t(en: "New installation", es: "Instalación nueva"),
-                        subtitle: model.t(en: "Run a Windows .exe or .msi installer.", es: "Usá un instalador .exe o .msi."),
-                        buttonTitle: model.t(en: "Choose Installer…", es: "Elegir instalador…"),
+                        symbol: "bubble.left.and.bubble.right",
+                        title: model.t(en: "Use BlackWine from your chat", es: "Usá BlackWine desde tu chat"),
+                        subtitle: model.t(en: "Connect Claude, Codex or Cursor.", es: "Conectá Claude, Codex o Cursor."),
+                        buttonTitle: model.t(en: "Connect assistant…", es: "Conectar asistente…"),
                         variant: .secondary,
-                        action: { model.openInstallerPicker() }
+                        action: {
+                            model.section = .assistants
+                        }
                     )
                 }
                 .padding(20)

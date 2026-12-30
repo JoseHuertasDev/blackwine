@@ -226,7 +226,7 @@ struct BlackwineApp: App {
         .commands {
             CommandGroup(after: .textEditing) {
                 Button(model.t(en: "Search Library", es: "Buscar en Biblioteca")) {
-                    if model.section == .settings { model.section = .allApps }
+                    if model.section == .settings || model.section == .assistants { model.section = .allApps }
                     model.focusSearch = UUID()
                 }.keyboardShortcut("f")
             }
@@ -507,6 +507,10 @@ struct ContentView: View {
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: model.toastMessage)
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: model.supportNudgeAppName)
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: model.selectedAppID)
+        .onReceive(DistributedNotificationCenter.default().publisher(for: MCPConnector.answered)) { note in
+            guard let value = note.object as? String, let client = MCPConnector.Client(rawValue: value) else { return }
+            model.assistantReplies[client] = Date()
+        }
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDropProviders(providers)
         }
@@ -571,7 +575,10 @@ struct ContentView: View {
                         .overlay(Color.white.opacity(0.07))
                         .padding(.horizontal, 8)
 
-                    sidebarRow(.settings, badge: nil)
+                    VStack(alignment: .leading, spacing: 3) {
+                        sidebarRow(.assistants, badge: nil)
+                        sidebarRow(.settings, badge: nil)
+                    }
                 }
                 .padding(.horizontal, 10)
                 .backgroundPreferenceValue(SelectedRowBounds.self) { anchor in
@@ -674,6 +681,8 @@ struct ContentView: View {
         switch model.section {
         case .allApps, .productivity, .games:
             LibraryView()
+        case .assistants:
+            AssistantsView()
         case .settings:
             SettingsView()
         case .steam(let id):

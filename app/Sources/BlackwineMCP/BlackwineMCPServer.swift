@@ -63,6 +63,7 @@ struct BlackwineMCPServer {
     private static func serveStdio(config: ProxyConfig) {
         let stdin = FileHandle.standardInput
         var buffer = Data()
+        var client: MCPConnector.Client?
 
         while true {
             let chunk = stdin.availableData
@@ -74,15 +75,15 @@ struct BlackwineMCPServer {
                 buffer.removeSubrange(...newlineIndex)
                 let trimmed = lineData.filter { $0 != 0x0D }
                 guard !trimmed.isEmpty else { continue }
-                handleLine(Data(trimmed), config: config)
+                handleLine(Data(trimmed), config: config, client: &client)
             }
         }
         if !buffer.isEmpty {
-            handleLine(buffer, config: config)
+            handleLine(buffer, config: config, client: &client)
         }
     }
 
-    private static func handleLine(_ data: Data, config: ProxyConfig) {
+    private static func handleLine(_ data: Data, config: ProxyConfig, client: inout MCPConnector.Client?) {
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             sendError(id: NSNull(), code: -32700, message: "Parse error: invalid JSON")
             return
@@ -105,6 +106,8 @@ struct BlackwineMCPServer {
 
         switch method {
         case "initialize":
+            let info = params["clientInfo"] as? [String: Any]
+            client = MCPConnector.Client(name: info?["name"] as? String ?? "")
             let clientVersion = (params["protocolVersion"] as? String) ?? "2025-03-26"
             let result: [String: Any] = [
                 "protocolVersion": clientVersion,
@@ -153,6 +156,7 @@ struct BlackwineMCPServer {
                     ]
                 ]
             ])
+            if !proxy.isError { MCPConnector.reportReply(to: client) }
 
         case "tools/list":
             let items: [[String: Any]] = MCPRegistry.tools.map { t in
@@ -183,7 +187,7 @@ struct BlackwineMCPServer {
             if spec.isWrite && !config.allowWrites {
                 sendToolResult(
                     id: reqID,
-                    text: "Write/execution tools are disabled in BlackWine Desktop MCP (read-only mode). If the user wants to allow changes for all desktop MCP clients, they can enable 'Allow changes and execution' in BlackWine Settings > Connect an AI assistant.",
+                    text: "Write/execution tools are disabled in BlackWine Desktop MCP (read-only mode). If the user wants to allow changes for all desktop MCP clients, they can enable 'Allow changes and execution' in BlackWine > Assistants.",
                     isError: true
                 )
                 return
@@ -201,6 +205,7 @@ struct BlackwineMCPServer {
 
             let proxy = CLIProxy.run(config: config, arguments: cliArgs)
             sendToolResult(id: reqID, text: proxy.output, isError: proxy.isError)
+            if !proxy.isError { MCPConnector.reportReply(to: client) }
 
         case "prompts/list":
             sendResult(id: reqID, result: ["prompts": [] as [Any]])

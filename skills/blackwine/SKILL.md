@@ -25,7 +25,7 @@ blackwine system --json
 (Both `blackwine` and `blackwinectl` invoke the exact same CLI; run `blackwine <command> --help` for flags and examples. When connected via Desktop MCP instead of a shell, read `blackwine://architecture`, `blackwine://runtime`, `blackwine://system`, or call `bw_explain`, `bw_runtime`, `bw_system`.)
 
 Use `blackwine explain repos --json` for revisions, or `explain all --json` for the full reference.
-In Settings → Connect an AI assistant, choose Claude Desktop, Terminal, or Other MCP clients. Desktop needs no shell links. Test the connection with `bw_runtime`. The default MCP mode allows inspection only. Terminal commands use the caller’s permissions.
+In Assistants, choose Claude Desktop, Codex, Cursor, Terminal or Other. MCP clients use the bundled server directly. BlackWine shows the time of the last successful tool or resource request since the app opened. The default MCP mode allows inspection only. Terminal commands use the caller’s permissions.
 
 ## Composable Primitives (`blackwine` / `blackwinectl`)
 
