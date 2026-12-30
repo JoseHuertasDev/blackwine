@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import BlackwineCore
+@testable import BlackwineCore
 import CoreGraphics
 import Darwin
 import Foundation
@@ -1025,6 +1025,36 @@ struct BlackwineCoreTests {
         #expect(killed >= 1)
         #expect(PrefixProcessInspector.processes(inPrefix: uniquePrefix.path).isEmpty)
         #expect(decoyProc.isRunning)
+    }
+
+    @Test("A shared Windows prefix keeps same-named launcher paths separate")
+    func launcherPathIsolation() {
+        let prefix = "/tmp/Portable"
+        let exe = URL(fileURLWithPath: prefix + "/drive_c/Program Files/WWM/launcher.exe")
+        func matches(_ command: String, prefixPath: String = "/tmp/Portable") -> Bool {
+            let proc = WinePrefixProcess(pid: 42, executablePath: "/bin/wine", commandLine: command, winePrefix: prefixPath)
+            return PrefixProcessInspector.matchesExecutable(proc, executable: exe, inPrefix: prefix)
+        }
+        #expect(matches(#"C:\Program Files\wwm\launcher.exe"#))
+        #expect(matches(#""C:\Program Files\WWM\Launcher.exe" --show"#))
+        #expect(matches(#"Z:\tmp\Portable\drive_c\Program Files\WWM\launcher.exe"#))
+        #expect(!matches(#"C:\Program Files\other\launcher.exe"#))
+        #expect(!matches("launcher.exe"))
+        #expect(!matches(#"C:\Program Files\wwm\launcher.exe"#, prefixPath: "/tmp/Other"))
+        #expect(!matches(#"C:\windows\system32\start.exe /wait C:\Program Files\wwm\launcher.exe"#))
+    }
+
+    @Test("Native Sony input is scoped to the Where Winds Meet product and publisher")
+    func sonyCompatibility() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let file = tmp.appendingPathComponent("launcher.exe")
+        for (title, publisher, native) in [("Where Winds Meet", "Netease", true),
+                                           ("Where Winds Meet", "Other", false), ("Other", "Netease", false)] {
+            try "\(title)\0\(publisher)\0".data(using: .utf16LittleEndian)!.write(to: file)
+            #expect(AppCompatibility.prefersNativeSony(file) == native)
+        }
     }
 
     @Test("PrefixProcessInspector tracks and terminates only one app's process tree in a shared prefix")

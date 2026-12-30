@@ -31,8 +31,10 @@ private final class HostLaunchBox: @unchecked Sendable {
     private var _backend: WineBackend?
     private var _stopRequested = false
 
-    func configure(app: WindowsApp, session: LaunchSession, prefix: WinePrefix, runtime: WineRuntime, backend: WineBackend) {
-        lock.withLock {
+    func start(app: WindowsApp, session: LaunchSession, prefix: WinePrefix, runtime: WineRuntime, backend: WineBackend) throws {
+        try lock.withLock {
+            guard !_stopRequested else { throw CancellationError() }
+            try session.start()
             _app = app
             _session = session
             _prefix = prefix
@@ -74,29 +76,6 @@ private func visibleOnScreenWindowPIDs() -> Set<Int32> {
             continue
         }
         pids.insert(ownerPID)
-    }
-    return pids
-}
-
-private func ownedPrefixPIDs(
-    hostPID: Int32,
-    sessionPID: Int32?,
-    executableName: String?,
-    inPrefix prefixPath: String
-) -> Set<Int32> {
-    var pids = PrefixProcessInspector.processTreePIDs(rootedAt: hostPID, inPrefix: prefixPath)
-    if let sessionPID, sessionPID > 0 {
-        pids.formUnion(PrefixProcessInspector.processTreePIDs(rootedAt: sessionPID, inPrefix: prefixPath))
-    }
-    if let executableName, !executableName.isEmpty {
-        let matched = PrefixProcessInspector.matchingInteractiveProcesses(
-            executableName: executableName,
-            inPrefix: prefixPath
-        )
-        for proc in matched {
-            pids.insert(proc.pid)
-            pids.formUnion(PrefixProcessInspector.processTreePIDs(rootedAt: proc.pid, inPrefix: prefixPath))
-        }
     }
     return pids
 }
@@ -189,61 +168,32 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
         let hostPID = ProcessInfo.processInfo.processIdentifier
         Task { @MainActor [weak self] in
             await Task.detached(priority: .userInitiated) {
-                let exeName = snap.app?.executableURL.lastPathComponent
-                let sessionPID = snap.session?.processIdentifier
-                if let prefix = snap.prefix, let runtime = snap.runtime, let backend = snap.backend {
-                    let prefixPath = prefix.path.path
-                    let ourPIDs = ownedPrefixPIDs(
-                        hostPID: hostPID,
-                        sessionPID: sessionPID,
-                        executableName: exeName,
-                        inPrefix: prefixPath
-                    )
-                    let hasOthers = PrefixProcessInspector.hasOtherInteractiveProcess(
-                        inPrefix: prefixPath,
-                        excludingPIDs: ourPIDs,
-                        excludingExecutableName: exeName
-                    )
-                    if !hasOthers {
-                        if !PrefixProcessInspector.processes(inPrefix: prefixPath).isEmpty {
-                            let endSession = LaunchSession(command: backend.endSessionCommand(prefix: prefix, runtime: runtime))
-                            try? endSession.start()
-                            endSession.waitUntilExit(timeout: 2.0)
-                        }
-                        _ = snap.session?.stop(grace: 1.0)
-                        let survivingOurs = ownedPrefixPIDs(
-                            hostPID: hostPID,
-                            sessionPID: sessionPID,
-                            executableName: exeName,
-                            inPrefix: prefixPath
-                        )
-                        if !survivingOurs.isEmpty {
-                            PrefixProcessInspector.terminateProcesses(pids: survivingOurs, inPrefix: prefixPath, grace: 1.0)
-                        }
-                        if PrefixProcessInspector.hasInteractiveProcess(inPrefix: prefixPath) {
-                            let stopCmd = LaunchSession(command: backend.stopPrefixCommand(prefix: prefix, runtime: runtime))
-                            try? stopCmd.start()
-                            stopCmd.waitUntilExit(timeout: 1.5)
-                        }
-                        if PrefixProcessInspector.hasInteractiveProcess(inPrefix: prefixPath) {
-                            let forceCmd = LaunchSession(command: backend.forceStopPrefixCommand(prefix: prefix, runtime: runtime))
-                            try? forceCmd.start()
-                            forceCmd.waitUntilExit(timeout: 1.0)
-                        }
-                        backend.cleanupOrphanedPrefixProcessesIfIdle(prefix: prefix, runtime: runtime)
-                    } else {
-                        _ = snap.session?.stop(grace: 1.0)
-                        let survivingOurs = ownedPrefixPIDs(
-                            hostPID: hostPID,
-                            sessionPID: sessionPID,
-                            executableName: exeName,
-                            inPrefix: prefixPath
-                        )
-                        PrefixProcessInspector.terminateProcesses(pids: survivingOurs, inPrefix: prefixPath, grace: 1.5)
-                    }
+                guard let app = snap.app, let prefix = snap.prefix, let session = snap.session,
+                      let backend = snap.backend, let runtime = snap.runtime else { return }
+                let path = prefix.path.path
+                let owned = PrefixProcessInspector.appProcesses(executable: app.executableURL, rootPID: hostPID, inPrefix: path)
+                let pids = Set(owned.map(\.pid))
+                let exclusive = prefix.sharedWindows != true &&
+                    !PrefixProcessInspector.hasOtherInteractiveProcess(inPrefix: path, excludingPIDs: pids)
+                if exclusive && !pids.isEmpty {
+                    let end = LaunchSession(command: backend.endSessionCommand(prefix: prefix, runtime: runtime))
+                    try? end.start()
+                    end.waitUntilExit(timeout: 2)
                 } else {
-                    _ = snap.session?.stop(grace: 1.5)
+                    // Ask just this application's windows to quit. Wineboot would also
+                    // send WM_ENDSESSION to unrelated games in the shared prefix.
+                    for proc in owned where !PrefixProcessInspector.isBackgroundService(proc) {
+                        NSRunningApplication(processIdentifier: proc.pid)?.terminate()
+                    }
+                    if !pids.isEmpty { session.waitUntilExit(timeout: 1) }
                 }
+                // Keep the original children even if start.exe exits and they are reparented.
+                let remaining = PrefixProcessInspector.appProcesses(
+                    executable: app.executableURL, rootPID: hostPID, inPrefix: path, tracking: pids
+                )
+                PrefixProcessInspector.terminateProcesses(pids: Set(remaining.map(\.pid)), inPrefix: path, grace: 1)
+                _ = session.stop(grace: 1)
+                if exclusive { backend.cleanupOrphanedPrefixProcessesIfIdle(prefix: prefix, runtime: runtime) }
             }.value
             self?.hasWineExited = true
             sender.reply(toApplicationShouldTerminate: true)
@@ -256,8 +206,7 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
         signal(SIGINT, SIG_IGN)
 
         let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        term.setEventHandler { [weak self] in
-            self?.exitCodeToReturn = 15
+        term.setEventHandler {
             NSApplication.shared.terminate(nil)
         }
         term.resume()
@@ -273,7 +222,7 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startTargetIfNeeded() {
-        guard !hasStartedWine else { return }
+        guard !hasStartedWine, !isTerminating else { return }
         hasStartedWine = true
 
         let appID = self.appID
@@ -382,10 +331,8 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
                 }
             }
 
-            self.launchBox.configure(app: app, session: session, prefix: prefix, runtime: runtime, backend: backend)
-
             do {
-                try session.start()
+                try self.launchBox.start(app: app, session: session, prefix: prefix, runtime: runtime, backend: backend)
             } catch {
                 await MainActor.run {
                     self.finishAndQuit(code: 1)
@@ -409,32 +356,20 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
             // immediately. Keep the host alive while that app's executable (or its children) stays active
             // in the prefix so BlackWine keeps tracking it and detects the real close cleanly.
             if !self.launchBox.isStopRequested, !app.isSteamClient {
-                let exeName = app.executableURL.lastPathComponent
-                let prefixPath = prefix.path.path
-                var trackedPIDs = Set(
-                    PrefixProcessInspector.matchingInteractiveProcesses(executableName: exeName, inPrefix: prefixPath)
-                        .map(\.pid)
-                )
-                if !trackedPIDs.isEmpty {
-                    while !self.launchBox.isStopRequested {
-                        try? await Task.sleep(for: .seconds(1))
-                        guard !self.launchBox.isStopRequested else { break }
-                        let currentMatched = PrefixProcessInspector.matchingInteractiveProcesses(
-                            executableName: exeName,
-                            inPrefix: prefixPath
-                        )
-                        var alive: Set<Int32> = Set(currentMatched.map(\.pid))
-                        for pid in trackedPIDs {
-                            alive.formUnion(PrefixProcessInspector.processTreePIDs(rootedAt: pid, inPrefix: prefixPath))
-                        }
-                        if alive.isEmpty {
-                            finalState = .exited(code: 0)
-                            break
-                        }
-                        trackedPIDs = alive
+                var tracked = Set<Int32>()
+                while !self.launchBox.isStopRequested {
+                    let current = PrefixProcessInspector.appProcesses(
+                        executable: app.executableURL, rootPID: nil, inPrefix: prefix.path.path, tracking: tracked
+                    )
+                    if current.isEmpty {
+                        if !tracked.isEmpty { finalState = .exited(code: 0) }
+                        break
                     }
+                    tracked = Set(current.map(\.pid))
+                    try? await Task.sleep(for: .seconds(1))
                 }
             }
+            guard !self.launchBox.isStopRequested else { return }
             let peakRam = PrefixResourceSampler.currentResidentBytes(inPrefix: prefix.path.path)
 
             if !isManaged {
@@ -510,13 +445,11 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
 
     private func finishAndQuit(code: Int32) {
         dismissLoadingPanel()
+        // The termination task owns the reply until child cleanup has completed.
+        guard !isTerminating else { return }
         hasWineExited = true
         exitCodeToReturn = code
-        if isTerminating {
-            NSApplication.shared.reply(toApplicationShouldTerminate: true)
-        } else {
-            NSApplication.shared.terminate(nil)
-        }
+        NSApplication.shared.terminate(nil)
     }
 
     private func showLoadingPanel() {
@@ -595,8 +528,8 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
         ])
 
         panel.contentView = content
-        panel.makeKeyAndOrderFront(nil)
         loadingPanel = panel
+        panel.makeKeyAndOrderFront(nil)
 
         loadingWatchTimer?.invalidate()
         loadingWatchTimer = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
@@ -623,8 +556,9 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
             dismissLoadingPanel()
             return
         }
-        guard let prefixPath = launchBox.snapshot().prefix?.path.path else { return }
-        let procs = PrefixProcessInspector.processes(inPrefix: prefixPath)
+        let snap = launchBox.snapshot()
+        guard let prefixPath = snap.prefix?.path.path, let app = snap.app else { return }
+        let procs = PrefixProcessInspector.appProcesses(executable: app.executableURL, rootPID: getpid(), inPrefix: prefixPath)
         let onScreen = visibleOnScreenWindowPIDs()
         if procs.contains(where: { !PrefixProcessInspector.isBackgroundService($0) && onScreen.contains($0.pid) }) {
             hasSeenWineWindow = true
@@ -634,11 +568,11 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
 
     private func activateWineProcess(showLoadingIfUnavailable: Bool = false) {
         let snap = launchBox.snapshot()
-        guard let prefixPath = snap.prefix?.path.path else {
+        guard let prefixPath = snap.prefix?.path.path, let app = snap.app else {
             if showLoadingIfUnavailable { showLoadingPanel() }
             return
         }
-        let procs = PrefixProcessInspector.processes(inPrefix: prefixPath)
+        let procs = PrefixProcessInspector.appProcesses(executable: app.executableURL, rootPID: getpid(), inPrefix: prefixPath)
         let interactive = procs.filter { !PrefixProcessInspector.isBackgroundService($0) }
         let onScreen = visibleOnScreenWindowPIDs()
 
@@ -648,16 +582,10 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
             dismissLoadingPanel()
         }
 
-        let candidates = !windowed.isEmpty
-            ? windowed
-            : (interactive + procs.filter { PrefixProcessInspector.isBackgroundService($0) })
-        for proc in candidates {
+        for proc in windowed.isEmpty ? interactive : windowed {
             if let running = NSRunningApplication(processIdentifier: proc.pid), !running.isTerminated {
                 NSApplication.shared.yieldActivation(to: running)
-                running.activate(from: .current, options: [])
-                if onScreen.contains(proc.pid) {
-                    break
-                }
+                if running.activate(from: .current, options: []) { break }
             }
         }
         DistributedNotificationCenter.default().postNotificationName(
@@ -667,6 +595,7 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
                 "ActivatingAppPID": NSNumber(value: ProcessInfo.processInfo.processIdentifier),
                 "ActivatingAppPrefix": prefixPath,
                 "ActivatingAppConfigDir": prefixPath,
+                "ActivatingAppTargets": interactive.map { NSNumber(value: $0.pid) },
             ],
             deliverImmediately: true
         )

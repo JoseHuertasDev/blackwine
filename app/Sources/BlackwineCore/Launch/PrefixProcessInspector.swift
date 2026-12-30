@@ -160,7 +160,10 @@ public enum PrefixProcessInspector {
     /// Returns PIDs of all processes in `prefixPath` that are `rootPID` or descend from it.
     public static func processTreePIDs(rootedAt rootPID: Int32, inPrefix prefixPath: String) -> Set<Int32> {
         guard rootPID > 0 else { return [] }
-        let procs = processes(inPrefix: prefixPath)
+        return processTreePIDs(rootedAt: rootPID, among: processes(inPrefix: prefixPath))
+    }
+
+    private static func processTreePIDs(rootedAt rootPID: Int32, among procs: [WinePrefixProcess]) -> Set<Int32> {
         var matching: Set<Int32> = []
         var parentCache: [Int32: Int32] = [:]
 
@@ -191,33 +194,37 @@ public enum PrefixProcessInspector {
         return matching
     }
 
-    /// Interactive processes in `prefixPath` matching a specific `.exe` name (excluding generic shells).
-    public static func matchingInteractiveProcesses(
-        executableName: String,
-        inPrefix prefixPath: String
-    ) -> [WinePrefixProcess] {
-        let lower = executableName.lowercased()
-        guard !lower.isEmpty, !genericWrapperNames.contains(lower) else { return [] }
-        return processes(inPrefix: prefixPath).filter { proc in
-            !isBackgroundService(proc) && proc.programName == lower
-        }
+    /// Use the complete Windows path for single-instance handoffs. A shared prefix can
+    /// contain several unrelated launcher.exe processes, with identical file names.
+    static func matchesExecutable(_ proc: WinePrefixProcess, executable: URL, inPrefix path: String) -> Bool {
+        let prefix = normalizePrefixPath(path)
+        guard proc.pid > 1, normalizePrefixPath(proc.winePrefix) == prefix,
+              !isBackgroundService(proc), !genericWrapperNames.contains(proc.programName),
+              proc.programName.hasSuffix(".exe") else { return false }
+        let target = SteamGameTarget(prefix: prefix, executable: executable.path, installedFolder: nil)
+        guard let expected = target.key(executable.standardizedFileURL.path) else { return false }
+        return target.key(proc.programPath) == expected
     }
 
-    /// Returns `true` if `prefixPath` has interactive processes outside `excludingPIDs`
-    /// (and optionally outside processes matching `excludingExecutableName`).
-    public static func hasOtherInteractiveProcess(
-        inPrefix prefixPath: String,
-        excludingPIDs: Set<Int32>,
-        excludingExecutableName: String? = nil
-    ) -> Bool {
-        let excludedExe = excludingExecutableName?.lowercased()
-        let shouldExcludeExe = excludedExe.map { !$0.isEmpty && !genericWrapperNames.contains($0) } ?? false
-        return processes(inPrefix: prefixPath).contains { proc in
-            guard !isBackgroundService(proc) else { return false }
-            if excludingPIDs.contains(proc.pid) { return false }
-            if shouldExcludeExe, proc.programName == excludedExe { return false }
-            return true
+    /// Keep one snapshot for the entire traversal. Wine services can be descendants of
+    /// the first start.exe in a prefix but belong to every application using it.
+    public static func appProcesses(
+        executable: URL, rootPID: Int32?, inPrefix path: String, tracking previous: Set<Int32> = []
+    ) -> [WinePrefixProcess] {
+        let procs = processes(inPrefix: path)
+        var roots = Set(procs.filter { matchesExecutable($0, executable: executable, inPrefix: path) }.map(\.pid))
+        if let rootPID, rootPID > 1 { roots.insert(rootPID) }
+        roots.formUnion(previous.intersection(procs.map(\.pid)))
+        var owned = Set<Int32>()
+        for root in roots where !owned.contains(root) {
+            owned.formUnion(processTreePIDs(rootedAt: root, among: procs))
         }
+        return procs.filter { owned.contains($0.pid) && (!isBackgroundService($0) || $0.programName == "start.exe") }
+    }
+
+    public static func hasOtherInteractiveProcess(inPrefix path: String, excludingPIDs: Set<Int32>) -> Bool {
+        guard let procs = processSnapshot(inPrefix: path) else { return true }
+        return procs.contains { !isBackgroundService($0) && !excludingPIDs.contains($0.pid) }
     }
 
     /// Sends `SIGTERM` to a targeted set of PIDs scoped to `prefixPath`, waits up to `grace` seconds,

@@ -1439,7 +1439,6 @@ final class AppModel: ObservableObject {
         let telemetryClient = self.telemetryClient
         let enableAOT = settings.enableFEXAOT
         let logLevel = settings.logLevel
-        let customRuntimePath = settings.customRuntimePath?.path
         let appsSnapshot = self.apps
 
         let metricsDir = AppSettings.cachesDirectory.appendingPathComponent("metrics", isDirectory: true)
@@ -1473,19 +1472,18 @@ final class AppModel: ObservableObject {
                 var cmd: LaunchCommand
                 if let hostBundle = MacAppShortcutGenerator.ensureHostBundle(for: app),
                    let hostExec = MacAppShortcutGenerator.hostLaunchExecutable(for: hostBundle.appBundleURL) {
-                    var hostEnv: [String: String] = [
+                    let hostEnv: [String: String] = [
                         "BLACKWINE_HOST_MANAGED": "1",
                         "BLACKWINE_METRICS_OUT": metricsURL.path,
+                        "BLACKWINE_RUNTIME": runtime.root.path,
                     ]
-                    if let customRuntimePath, !customRuntimePath.isEmpty {
-                        hostEnv["BLACKWINE_RUNTIME"] = customRuntimePath
-                    }
                     cmd = LaunchCommand(
                         executable: hostExec,
                         arguments: ["--host-launch", app.id.uuidString] + extraFiles.map(\.path),
                         environment: hostEnv,
                         workingDirectory: WineBackend.resolvedWorkingDirectory(for: app),
-                        waitsForChildProcesses: true,
+                        // The host owns the game lifetime. Shared services can retain its pipes.
+                        waitsForChildProcesses: false,
                         notes: directCmd.notes
                     )
                 } else {
@@ -1643,47 +1641,28 @@ final class AppModel: ObservableObject {
             return
         }
         let siblings = Self.activeAppIDs(in: prefix.id, excluding: app.id, apps: apps, tracker: tracker)
-        let sessionPID = tracker.session(for: app.id)?.processIdentifier
-        let exeName = app.executableURL.lastPathComponent
-        let prefixPath = prefix.path.path
+        guard let session = tracker.session(for: app.id), session.state.isRunning else { return }
         let backend = self.backend
         let tracker = self.tracker
-
         Task.detached(priority: .userInitiated) {
-            var ourPIDs: Set<Int32> = []
-            if let sessionPID {
-                ourPIDs.formUnion(PrefixProcessInspector.processTreePIDs(rootedAt: sessionPID, inPrefix: prefixPath))
-            }
-            for proc in PrefixProcessInspector.matchingInteractiveProcesses(executableName: exeName, inPrefix: prefixPath) {
-                ourPIDs.insert(proc.pid)
-                ourPIDs.formUnion(PrefixProcessInspector.processTreePIDs(rootedAt: proc.pid, inPrefix: prefixPath))
-            }
-
-            let hasOtherApps = !siblings.isEmpty || PrefixProcessInspector.hasOtherInteractiveProcess(
-                inPrefix: prefixPath,
-                excludingPIDs: ourPIDs,
-                excludingExecutableName: exeName
-            )
-
-            if !hasOtherApps {
+            if session.command.environment["BLACKWINE_HOST_MANAGED"] == "1" {
+                // The host owns cancellation and the shutdown reply. Do not race it with wineboot.
+                _ = session.stop(grace: 8)
+            } else if prefix.sharedWindows == true || !siblings.isEmpty {
+                Self.stopSharedSession(session, app: app, prefix: prefix)
+            } else {
                 Self.stopPrefixGracefully(prefix: prefix, runtime: runtime, backend: backend, tracker: tracker, appIDs: [app.id])
-                return
-            }
-
-            // Another app is genuinely running in this shared prefix: give BlackwineHost
-            // time to close its own process tree, then clean up any surviving children of this app.
-            let session = tracker.session(for: app.id)
-            _ = tracker.stop(id: app.id, grace: 4.5)
-            _ = session?.waitUntilExit(timeout: 5.0)
-            var survivors = ourPIDs
-            for proc in PrefixProcessInspector.matchingInteractiveProcesses(executableName: exeName, inPrefix: prefixPath) {
-                survivors.insert(proc.pid)
-                survivors.formUnion(PrefixProcessInspector.processTreePIDs(rootedAt: proc.pid, inPrefix: prefixPath))
-            }
-            if !survivors.isEmpty {
-                PrefixProcessInspector.terminateProcesses(pids: survivors, inPrefix: prefixPath, grace: 1.5)
             }
         }
+    }
+
+    nonisolated private static func stopSharedSession(_ session: LaunchSession, app: WindowsApp, prefix: WinePrefix) {
+        let path = prefix.path.path
+        let owned = PrefixProcessInspector.appProcesses(
+            executable: app.executableURL, rootPID: session.processIdentifier, inPrefix: path
+        )
+        _ = session.stop(grace: 2)
+        PrefixProcessInspector.terminateProcesses(pids: Set(owned.map(\.pid)), inPrefix: path)
     }
 
     func prepareForTermination() async {
@@ -1693,11 +1672,17 @@ final class AppModel: ObservableObject {
         let activeIDs = tracker.activeSessionIDs
         let appsByID = Dictionary(uniqueKeysWithValues: apps.map { ($0.id, $0) })
         var prefixesToStop: [UUID: (prefix: WinePrefix, appIDs: [UUID])] = [:]
+        var individual: [(LaunchSession, WindowsApp, WinePrefix)] = []
 
         for id in activeIDs {
             if hasDelegatedGame(id) { continue }
             if let app = appsByID[id],
                let prefix = try? prefixManager.launchPrefix(for: app, runtimeID: runtime.id) {
+                if let session = tracker.session(for: id),
+                   prefix.sharedWindows == true || session.command.environment["BLACKWINE_HOST_MANAGED"] == "1" {
+                    individual.append((session, app, prefix))
+                    continue
+                }
                 var entry = prefixesToStop[prefix.id] ?? (prefix: prefix, appIDs: [])
                 entry.appIDs.append(id)
                 prefixesToStop[prefix.id] = entry
@@ -1707,9 +1692,20 @@ final class AppModel: ObservableObject {
         }
 
         let targets = Array(prefixesToStop.values)
+        let sessions = individual
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let group = DispatchGroup()
+                for (session, app, prefix) in sessions {
+                    DispatchQueue.global(qos: .userInitiated).async(group: group) {
+                        if session.command.environment["BLACKWINE_HOST_MANAGED"] == "1" {
+                            _ = session.stop(grace: 8)
+                            session.waitUntilExit(timeout: 4.5)
+                        } else {
+                            Self.stopSharedSession(session, app: app, prefix: prefix)
+                        }
+                    }
+                }
                 for target in targets {
                     group.enter()
                     DispatchQueue.global(qos: .userInitiated).async {
@@ -1749,7 +1745,9 @@ final class AppModel: ObservableObject {
 
     private func activateRunningApp(_ app: WindowsApp, prefix: WinePrefix) {
         let prefixPath = prefix.path.path
-        let procs = PrefixProcessInspector.processes(inPrefix: prefixPath)
+        let procs = PrefixProcessInspector.appProcesses(
+            executable: app.executableURL, rootPID: tracker.session(for: app.id)?.processIdentifier, inPrefix: prefixPath
+        )
         let interactive = procs.filter { !PrefixProcessInspector.isBackgroundService($0) }
         var onScreenPIDs: Set<Int32> = []
         if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
@@ -1762,16 +1760,10 @@ final class AppModel: ObservableObject {
             }
         }
         let windowed = interactive.filter { onScreenPIDs.contains($0.pid) }
-        let preferred = !windowed.isEmpty
-            ? windowed
-            : (interactive + procs.filter { PrefixProcessInspector.isBackgroundService($0) })
-        for proc in preferred {
+        for proc in windowed.isEmpty ? interactive : windowed {
             if let running = NSRunningApplication(processIdentifier: proc.pid), !running.isTerminated {
                 NSApplication.shared.yieldActivation(to: running)
-                running.activate(from: .current, options: [])
-                if onScreenPIDs.contains(proc.pid) {
-                    break
-                }
+                if running.activate(from: .current, options: []) { break }
             }
         }
         DistributedNotificationCenter.default().postNotificationName(
@@ -1781,6 +1773,7 @@ final class AppModel: ObservableObject {
                 "ActivatingAppPID": NSNumber(value: ProcessInfo.processInfo.processIdentifier),
                 "ActivatingAppPrefix": prefixPath,
                 "ActivatingAppConfigDir": prefixPath,
+                "ActivatingAppTargets": interactive.map { NSNumber(value: $0.pid) },
             ],
             deliverImmediately: true
         )

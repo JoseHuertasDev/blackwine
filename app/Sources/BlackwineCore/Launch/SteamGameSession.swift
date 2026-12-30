@@ -17,7 +17,7 @@ public struct SteamGameTarget: Sendable {
         let birth: UInt64
     }
 
-    fileprivate func key(_ input: String) -> String? {
+    func key(_ input: String) -> String? {
         var path = input.replacingOccurrences(of: "\\", with: "/").precomposedStringWithCanonicalMapping.lowercased()
         if path.hasPrefix("z:/") { path.removeFirst(2) }
         let drive = prefix.lowercased() + "/drive_c/"

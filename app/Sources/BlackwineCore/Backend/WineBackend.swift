@@ -644,6 +644,10 @@ public struct WineBackend: Sendable {
         // Present the Windows app in the macOS Dock, Cmd+Tab, and Menu Bar with its own name & icon.
         env["WINE_NO_WAIT_WINDOW"] = "1"
         env["BLACKWINE_APP_NAME"] = app.name
+        if AppCompatibility.prefersNativeSony(exe) {
+            env["BLACKWINE_NATIVE_SONY"] = "1"
+            notes.append("Compatibilidad: mando Sony por HID nativo")
+        }
         env["BLACKWINE_APP_CATEGORY"] = app.kind == .game
             ? "public.app-category.games"
             : "public.app-category.utilities"
