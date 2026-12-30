@@ -76,7 +76,18 @@ public enum CrashAnalyzer {
                            homePath: homePath, username: username, language: language)
         }
 
-        let detectedModule = extractMissingDLL(in: redacted)
+        // Qt probes optional image plugins. An unavailable SVG reader can be harmless
+        // on a successful exit. Keep the diagnostic in the log and retain other errors.
+        let imports: String
+        if launchState == .exited(code: 0), redacted.localizedCaseInsensitiveContains("Qt5Svg.dll") {
+            imports = redacted.replacingOccurrences(
+                of: #"(?i)err:module:import_dll\s+Library\s+Qt5Svg\.dll\s+\(which is needed by L"[^"\r\n]*[\\/]+imageformats[\\/]+qsvg\.dll"\) not found"#,
+                with: "", options: .regularExpression
+            )
+        } else {
+            imports = redacted
+        }
+        let detectedModule = extractMissingDLL(in: imports)
         let detectedCode = extractExceptionCode(in: redacted, launchState: launchState)
 
         let outcome: SessionOutcomeKind
@@ -102,7 +113,7 @@ public enum CrashAnalyzer {
             matchedKeyLine = line
         } else if let line = firstMatchingLine(
             pattern: #"(?i)Library\s+\S+\.dll\b[^\r\n]*not found|err:module:import_dll"#,
-            in: redacted
+            in: imports
         ) {
             outcome = .missingDLL
             matchedKeyLine = line

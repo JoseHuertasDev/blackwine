@@ -41,17 +41,22 @@ struct LibraryView: View {
         HSplitView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
-                    HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 14) {
                         Text(model.section.pageTitle(language: model.resolvedLanguage))
                             .font(BWTypography.display)
                             .tracking(BWTypography.displayTracking)
-                            .lineLimit(1).minimumScaleFactor(0.8)
                             .foregroundStyle(.white)
-                        Spacer(minLength: 0)
-                        if !model.allVisibleApps.isEmpty || model.section != .allApps { LibraryActions() }
-                    }
-                    if !model.allVisibleApps.isEmpty || !model.searchQuery.isEmpty {
-                        librarySearchField
+                            .accessibilityAddTraits(.isHeader)
+                            .contentTransition(.opacity)
+                            .animation(BWMotion.hover(reduceMotion: reduceMotion), value: model.section)
+                        let canSearch = !model.allVisibleApps.isEmpty || !model.searchQuery.isEmpty
+                        if canSearch || model.section != .allApps {
+                            HStack(spacing: 12) {
+                                if canSearch { librarySearchField }
+                                Spacer(minLength: 0)
+                                LibraryActions()
+                            }
+                        }
                     }
 
                     if shouldShowAttentionBanner {
@@ -99,9 +104,14 @@ struct LibraryView: View {
             .frame(minWidth: 410, maxWidth: .infinity, maxHeight: .infinity)
 
             if let selected = model.selectedApp {
-                AppDetailView(app: selected).id(selected.id)
-                    .frame(minWidth: 280, idealWidth: 310, maxWidth: 370)
-                    .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
+                ZStack {
+                    AppDetailView(app: selected)
+                        .id(selected.id)
+                        .transition(.opacity)
+                }
+                .animation(BWMotion.hover(reduceMotion: reduceMotion), value: selected.id)
+                .frame(minWidth: 280, idealWidth: 310, maxWidth: 370)
+                .transition(reduceMotion ? .opacity : .move(edge: .trailing).combined(with: .opacity))
             }
         }
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: model.selectedAppID)
@@ -122,8 +132,11 @@ struct LibraryView: View {
                             isRunning: model.launchStates[app.id]?.isRunning == true,
                             onSelect: { model.selectedAppID = app.id },
                             onOpen: { model.openFromLibrary(app) })
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.96).combined(with: .opacity))
                 }
             }
+            .animation(reduceMotion ? nil : BWMotion.uiSpring, value: model.section)
+            .animation(reduceMotion ? nil : BWMotion.hoverSpring, value: model.searchQuery)
         }
     }
 
@@ -165,59 +178,52 @@ struct LibraryView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 22) {
-            VStack(spacing: 12) {
-                BWBrandMark(size: 44)
-                    .shadow(color: BWTheme.wine.opacity(0.35), radius: 14, y: 4)
-                Text(model.section == .productivity ? model.t(en: "Add your first app", es: "Agregá tu primera aplicación")
+        VStack(spacing: 20) {
+            VStack(spacing: 8) {
+                Text(model.section == .productivity ? model.t(en: "Add your first app", es: "Agregá tu primera app")
                      : model.section == .games ? model.t(en: "Add your first game", es: "Agregá tu primer juego")
-                     : model.t(en: "What would you like to open?", es: "¿Qué querés abrir en tu Mac?"))
+                     : model.t(en: "Add a Windows game or app", es: "Agregá un juego o una app de Windows"))
                     .font(BWTypography.title)
                     .tracking(BWTypography.titleTracking)
                     .foregroundStyle(.white)
                 Text(model.t(
-                    en: "Drop a game folder or installer here, or choose one below.",
-                    es: "Arrastrá una carpeta o un instalador acá, o elegí abajo."
+                    en: "You can also drag a folder, .exe or .msi here.",
+                    es: "También podés arrastrar una carpeta, un .exe o un .msi acá."
                 ))
                 .font(BWTypography.body)
-                .lineSpacing(BWTypography.bodyLineSpacing)
-                .foregroundStyle(Color.white.opacity(0.66))
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 480)
+                .foregroundStyle(.secondary)
             }
-            .padding(.top, 12)
+            .multilineTextAlignment(.center)
 
-            HStack(alignment: .top, spacing: 16) {
-                emptyOptionCard(
-                    symbol: "folder.badge.plus",
-                    title: model.t(en: "Add installed game or app", es: "Agregar juego o app ya instalada"),
-                    subtitle: model.t(
-                        en: "Pick a folder or .exe you already have. Your files stay untouched.",
-                        es: "Elegí una carpeta o .exe que ya tengas. Tus archivos no se mueven."
-                    ),
-                    buttonTitle: model.t(en: "Choose Folder or .exe…", es: "Elegir carpeta o .exe…"),
-                    variant: .primary,
-                    action: { model.openExistingGamePicker() }
-                )
-
-                emptyOptionCard(
-                    symbol: "shippingbox.fill",
-                    title: model.t(en: "Install from file", es: "Instalar desde archivo"),
-                    subtitle: model.t(
-                        en: "Run a .exe or .msi installer, or double-click it in Finder.",
-                        es: "Corré un instalador .exe o .msi, o hacé doble clic desde Finder."
-                    ),
-                    buttonTitle: model.t(en: "Choose Installer…", es: "Elegir instalador…"),
-                    variant: .secondary,
-                    action: { model.openInstallerPicker() }
-                )
+            BWSurfaceCard {
+                VStack(alignment: .leading, spacing: 18) {
+                    entryOption(
+                        symbol: "doc",
+                        title: model.t(en: "Open a Windows file", es: "Abrí tu archivo de Windows"),
+                        subtitle: model.t(en: "Choose a folder, .exe or .msi.", es: "Elegí una carpeta, un .exe o un .msi."),
+                        buttonTitle: model.t(en: "Choose file…", es: "Elegir archivo…"),
+                        variant: .primary,
+                        action: { model.openFilePicker() }
+                    )
+                    Divider()
+                    entryOption(
+                        symbol: "bubble.left.and.bubble.right",
+                        title: model.t(en: "Use BlackWine from your chat", es: "Usá BlackWine desde tu chat"),
+                        subtitle: model.t(en: "Connect Claude, Codex or Cursor.", es: "Conectá Claude, Codex o Cursor."),
+                        buttonTitle: model.t(en: "Connect assistant…", es: "Conectar asistente…"),
+                        variant: .secondary,
+                        action: {
+                            model.section = .assistants
+                        }
+                    )
+                }
+                .padding(20)
             }
-            .fixedSize(horizontal: false, vertical: true)
             if model.section == .allApps && model.steamClients.isEmpty {
                 Button {
                     if let url = URL(string: "https://store.steampowered.com/about/") { NSWorkspace.shared.open(url) }
                 } label: {
-                    Label(model.t(en: "Get Steam for Windows in your browser", es: "Buscar Steam para Windows en el navegador"),
+                    Label(model.t(en: "Get Steam for Windows", es: "Descargar Steam para Windows"),
                           systemImage: "arrow.up.right")
                 }.buttonStyle(.link)
             }
@@ -227,10 +233,12 @@ struct LibraryView: View {
                 }.buttonStyle(BWPressButtonStyle(variant: .secondary))
             }
         }
-        .padding(.top, 8)
+        .frame(maxWidth: 570)
+        .frame(maxWidth: .infinity)
+        .padding(.top, 30)
     }
 
-    private func emptyOptionCard(
+    private func entryOption(
         symbol: String,
         title: String,
         subtitle: String,
@@ -238,35 +246,32 @@ struct LibraryView: View {
         variant: BWPressButtonStyle.Variant,
         action: @escaping () -> Void
     ) -> some View {
-        BWSurfaceCard(emphasis: .elevated) {
+        let description = HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 21, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(BWTypography.headline)
+                Text(subtitle)
+                    .font(BWTypography.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                description.fixedSize()
+                Spacer(minLength: 0)
+                Button(buttonTitle, action: action)
+                    .buttonStyle(BWPressButtonStyle(variant: variant, fillsWidth: true))
+                    .frame(width: 196)
+            }
             VStack(alignment: .leading, spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(BWTheme.crimson.opacity(0.16))
-                        .frame(width: 42, height: 42)
-                    Image(systemName: symbol)
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(BWTheme.emberBright)
-                }
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title)
-                        .font(BWTypography.headline)
-                        .foregroundStyle(.white)
-                    Text(subtitle)
-                        .font(BWTypography.subheadline)
-                        .lineSpacing(BWTypography.subheadlineLineSpacing)
-                        .foregroundStyle(Color.white.opacity(0.65))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Spacer(minLength: 4)
-
+                description
                 Button(buttonTitle, action: action)
                     .buttonStyle(BWPressButtonStyle(variant: variant, fillsWidth: true))
             }
-            .padding(20)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }
     }
 
@@ -280,10 +285,15 @@ struct LibraryView: View {
                 .font(BWTypography.body)
                 .foregroundStyle(.white)
                 .focused($isSearchFocused)
+                .onExitCommand {
+                    if model.searchQuery.isEmpty { isSearchFocused = false }
+                    else { model.searchQuery = "" }
+                }
                 .onChange(of: model.focusSearch) { isSearchFocused = true }
             if !model.searchQuery.isEmpty {
                 Button {
                     model.searchQuery = ""
+                    isSearchFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 12))
@@ -295,7 +305,7 @@ struct LibraryView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .frame(width: 200)
+        .frame(maxWidth: 320, minHeight: 22)
         .background(Color.white.opacity(isSearchFocused ? 0.09 : 0.06), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -312,14 +322,22 @@ struct LibraryView: View {
     private var noSearchResults: some View {
         BWSurfaceCard {
             VStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
                 Text(model.t(
                     en: "No matches for \"\(model.searchQuery)\"",
                     es: "No encontramos «\(model.searchQuery)»"
                 ))
                 .font(BWTypography.headline)
                 .foregroundStyle(.white)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
                 Button(model.t(en: "Clear search", es: "Limpiar búsqueda")) {
                     model.searchQuery = ""
+                    isSearchFocused = true
                 }
                 .buttonStyle(BWPressButtonStyle(variant: .secondary))
             }
@@ -329,7 +347,6 @@ struct LibraryView: View {
     }
 }
 
-/// Icon-first macOS game & app tile: big 92pt icon on an atmospheric squircle with title underneath and hover launch.
 private struct AppTile: View {
     @EnvironmentObject private var model: AppModel
     let app: WindowsApp
@@ -373,39 +390,30 @@ private struct AppTile: View {
         }
     }
 
+    private var runningPill: some View {
+        BWStatusPill(text: runningLabel, tint: BWTheme.liveGreen, icon: "circle.fill", isPulsing: true)
+    }
+
     private var selectableTile: some View {
         VStack(spacing: 10) {
             ZStack {
                 BWTheme.obsidianElevated
 
-                if !reduceTransparency, let img = BWIconImageCache.image(for: app.iconPNGPath) {
-                    Image(nsImage: img)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .scaleEffect(1.45)
-                        .blur(radius: 34)
-                        .opacity(isHovered ? 0.52 : 0.36)
-                } else {
+                if !reduceTransparency {
                     RadialGradient(
-                        colors: [aura.primary.opacity(reduceTransparency ? 0.18 : 0.32), .clear],
+                        colors: [aura.primary.opacity(isSelected ? 0.46 : (isHovered ? 0.36 : 0.24)), .clear],
                         center: .center,
-                        startRadius: 8,
-                        endRadius: 96
+                        startRadius: 12,
+                        endRadius: 112
                     )
                 }
 
-                // Subtle top sheen
-                LinearGradient(
-                    colors: [Color.white.opacity(0.08), .clear],
-                    startPoint: .top,
-                    endPoint: .center
-                )
-
                 AppIconThumbnail(pngPath: app.iconPNGPath, size: 92, name: app.name)
                     .shadow(color: .black.opacity(0.55), radius: 16, y: 7)
-                    .scaleEffect(reduceMotion ? 1.0 : (isHovered ? 1.05 : 1.0))
+                    .scaleEffect(reduceMotion ? 1.0 : (isHovered || isSelected ? 1.05 : 1.0))
+                    .offset(y: isSelected && !reduceMotion ? -3 : 0)
             }
-            .frame(height: 148)
+            .frame(height: 136)
             .frame(maxWidth: .infinity)
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .overlay {
@@ -417,27 +425,25 @@ private struct AppTile: View {
                         lineWidth: isSelected ? 2.0 : (contrast == .increased ? 1.15 : 0.75)
                     )
             }
-            .overlay(alignment: .topLeading) {
-                if let store = app.detectedStore {
-                    BWStatusPill(text: store.displayName, tint: Color.white.opacity(0.85))
-                        .padding(10)
-                }
-            }
             .overlay(alignment: .topTrailing) {
-                if let opening {
-                    BWStatusPill(text: runningLabel, tint: BWTheme.warnAmber,
-                                 icon: opening == .unconfirmed ? "exclamationmark.triangle" : "clock")
-                        .padding(10)
-                } else if isRunning {
-                    BWStatusPill(text: runningLabel, tint: BWTheme.liveGreen, icon: "circle.fill", isPulsing: true)
-                        .padding(10)
+                // Show one label at a time, even on the narrowest tiles.
+                Group {
+                    if let play = model.steamPlay(for: app), case .running = model.steamGames[play] {
+                        runningPill
+                    } else if let opening {
+                        BWStatusPill(text: runningLabel, tint: BWTheme.warnAmber,
+                                     icon: opening == .unconfirmed ? "exclamationmark.triangle" : "clock")
+                    } else if isRunning {
+                        runningPill
+                    } else if let store = app.detectedStore {
+                        BWStatusPill(text: store.displayName, tint: .white)
+                    }
                 }
+                .background(BWTheme.obsidianBase, in: Capsule())
+                .padding(8)
+                .animation(reduceMotion ? nil : BWMotion.hoverSpring, value: runningLabel)
+                .animation(reduceMotion ? nil : BWMotion.hoverSpring, value: isRunning)
             }
-            .shadow(
-                color: .black.opacity(isSelected ? 0.55 : (isHovered ? 0.45 : 0.30)),
-                radius: isSelected || isHovered ? 18 : 10,
-                y: isSelected || isHovered ? 8 : 4
-            )
             .scaleEffect(reduceMotion ? 1.0 : (isPressed ? 0.97 : 1.0))
 
             Text(app.name)
@@ -538,10 +544,10 @@ struct LibraryActions: View {
                 .help(model.t(en: "Open the Steam Store in your browser", es: "Abrir la tienda de Steam en tu navegador"))
             }
             Menu {
-                Button(model.t(en: "From disk · Already installed (folder or .exe)…", es: "Desde el disco · Ya instalado (carpeta o .exe)…")) {
+                Button(model.t(en: "Add an existing folder or .exe…", es: "Agregar carpeta o .exe existente…")) {
                     model.openExistingGamePicker()
                 }
-                Button(model.t(en: "New installation · Run setup .exe or .msi…", es: "Instalación nueva · Ejecutar instalador .exe o .msi…")) {
+                Button(model.t(en: "Run an .exe or .msi installer…", es: "Ejecutar instalador .exe o .msi…")) {
                     model.openInstallerPicker()
                 }
             } label: {

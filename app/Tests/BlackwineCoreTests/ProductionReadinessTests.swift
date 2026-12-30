@@ -277,6 +277,23 @@ struct ProductionReadinessTests {
 
     // MARK: - CrashAnalyzer
 
+    @Test("An optional Qt SVG plugin does not turn a successful launcher exit into a DLL failure")
+    func optionalQtPlugin() {
+        let warning = #"0114:err:module:import_dll Library Qt5Svg.dll (which is needed by L"C:\\Program Files\\wwm\\Win32\\deploy\\imageformats\\qsvg.dll") not found"#
+        let clean = CrashAnalyzer.analyze(logText: warning, launchState: .exited(code: 0))
+        #expect(clean.outcome == .cleanExit)
+        #expect(clean.redactedLogTail.contains("Qt5Svg.dll"))
+        #expect(CrashAnalyzer.analyze(logText: warning, launchState: .exited(code: 53)).outcome == .missingDLL)
+        let required = #"err:module:import_dll Library foo.dll (which is needed by L"C:\\game.exe") not found"#
+        let failure = CrashAnalyzer.analyze(logText: warning + "\n" + required, launchState: .exited(code: 0))
+        #expect(failure.outcome == .missingDLL)
+        #expect(failure.missingModule == "foo.dll")
+        let crash = CrashAnalyzer.analyze(logText: warning + "\nUnhandled exception 0xc0000005", launchState: .exited(code: 0))
+        #expect(crash.outcome == .crash)
+        let requiredQt = #"err:module:import_dll Library Qt5Svg.dll (which is needed by L"C:\\game.exe") not found"#
+        #expect(CrashAnalyzer.analyze(logText: requiredQt, launchState: .exited(code: 0)).outcome == .missingDLL)
+    }
+
     @Test("CrashAnalyzer classifies outcomes, extracts metadata, generates deterministic signatures, and redacts tail")
     func crashAnalyzerClassification() {
         let clean = CrashAnalyzer.analyze(

@@ -413,12 +413,17 @@ if [[ "$EMBED_RUNTIME" == "1" ]]; then
     fi
   done
 
+  if [[ "$SHORT_VERSION" == *-local.* ]]; then
+    SOURCE_NOTICE='This local test build can include tags that have not yet been published.'
+  else
+    SOURCE_NOTICE='In accordance with the GNU GPL v3.0 and GNU LGPL v2.1+ licenses, full corresponding source code is published
+at the pinned tags and commits below (matching `sources.lock`):'
+  fi
   cat > "$EMB_RT/SOURCES.md" <<SOURCES
 # BlackWine Runtime Source Offer & Pinned Commits
 
 This embedded BlackWine runtime ($SHORT_VERSION, macOS ARM64) contains free and open-source software components.
-In accordance with the GNU GPL v3.0 and GNU LGPL v2.1+ licenses, full corresponding source code is published
-at the pinned tags and commits below (matching \`sources.lock\`):
+$SOURCE_NOTICE
 
 - **BlackWine Application & Packaging** (GPL-3.0-or-later)
   - Repository: https://github.com/JoseHuertasDev/blackwine

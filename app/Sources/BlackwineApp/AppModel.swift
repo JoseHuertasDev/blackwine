@@ -10,6 +10,7 @@ enum SidebarSection: Hashable, Identifiable {
     case allApps
     case productivity
     case games
+    case assistants
     case settings
     case steam(UUID)
 
@@ -24,6 +25,7 @@ enum SidebarSection: Hashable, Identifiable {
         case .allApps: return L10n.t(en: "Library", es: "Biblioteca", language: language)
         case .productivity: return L10n.t(en: "Apps", es: "Apps", language: language)
         case .games: return L10n.t(en: "Games", es: "Juegos", language: language)
+        case .assistants: return L10n.t(en: "Assistants", es: "Asistentes", language: language)
         case .settings: return L10n.t(en: "Settings", es: "Ajustes", language: language)
         case .steam: return "Steam"
         }
@@ -38,6 +40,7 @@ enum SidebarSection: Hashable, Identifiable {
         case .allApps: return L10n.t(en: "Library", es: "Biblioteca", language: language)
         case .productivity: return L10n.t(en: "Apps", es: "Apps", language: language)
         case .games: return L10n.t(en: "Games", es: "Juegos", language: language)
+        case .assistants: return L10n.t(en: "Assistants", es: "Asistentes", language: language)
         case .settings: return L10n.t(en: "Settings", es: "Ajustes", language: language)
         case .steam: return "Steam"
         }
@@ -48,6 +51,7 @@ enum SidebarSection: Hashable, Identifiable {
         case .allApps: return "square.grid.2x2"
         case .productivity: return "macwindow"
         case .games: return "gamecontroller"
+        case .assistants: return "bubble.left.and.bubble.right"
         case .settings: return "gearshape"
         case .steam: return "square.stack.3d.up.fill"
         }
@@ -175,9 +179,13 @@ private final class SessionMonitor: @unchecked Sendable {
 
 @MainActor
 final class AppModel: ObservableObject {
+    @Published var assistantClient: AgentClient = .mcp(.claude)
+    @Published var assistantReplies: [MCPConnector.Client: Date] = [:]
+    @Published var assistantExampleApp: String?
     @Published var section: SidebarSection = .allApps {
         didSet {
             if section != oldValue { searchQuery = ""; selectedAppID = nil }
+            if section != .assistants { assistantExampleApp = nil }
         }
     }
     @Published var apps: [WindowsApp] = []
@@ -511,7 +519,7 @@ final class AppModel: ObservableObject {
         case .allApps: base = allVisibleApps
         case .productivity: base = allVisibleApps.filter { $0.kind == .application }
         case .games: base = allVisibleApps.filter { $0.kind == .game }
-        case .settings: base = []
+        case .settings, .assistants: base = []
         case .steam: base = []
         }
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -626,8 +634,8 @@ final class AppModel: ObservableObject {
             alert = UserAlert(
                 title: t(en: "Could not open the extension", es: "No se pudo abrir la extensión"),
                 message: t(
-                    en: "Check that Claude Desktop is installed and BlackWine.app is in /Applications. You can also copy the configuration from Other MCP clients.",
-                    es: "Verificá que Claude Desktop esté instalado y que BlackWine.app esté en /Applications. También podés copiar la configuración desde Otros clientes MCP."
+                    en: "Check that Claude Desktop is installed and BlackWine.app is in /Applications. You can also copy the configuration from Other.",
+                    es: "Verificá que Claude Desktop esté instalado y que BlackWine.app esté en /Applications. También podés copiar la configuración desde Otros."
                 )
             )
             return
@@ -1543,7 +1551,6 @@ final class AppModel: ObservableObject {
         let telemetryClient = self.telemetryClient
         let enableAOT = settings.enableFEXAOT
         let logLevel = settings.logLevel
-        let customRuntimePath = settings.customRuntimePath?.path
         let appsSnapshot = self.apps
 
         let sessionID = SessionStore.makeSessionID(for: app.name)
@@ -1584,19 +1591,18 @@ final class AppModel: ObservableObject {
                 var cmd: LaunchCommand
                 if let hostBundle = MacAppShortcutGenerator.ensureHostBundle(for: app),
                    let hostExec = MacAppShortcutGenerator.hostLaunchExecutable(for: hostBundle.appBundleURL) {
-                    var hostEnv: [String: String] = [
+                    let hostEnv: [String: String] = [
                         "BLACKWINE_HOST_MANAGED": "1",
                         "BLACKWINE_METRICS_OUT": metricsURL.path,
+                        "BLACKWINE_RUNTIME": runtime.root.path,
                     ]
-                    if let customRuntimePath, !customRuntimePath.isEmpty {
-                        hostEnv["BLACKWINE_RUNTIME"] = customRuntimePath
-                    }
                     cmd = LaunchCommand(
                         executable: hostExec,
                         arguments: ["--host-launch", app.id.uuidString] + extraFiles.map(\.path),
                         environment: hostEnv,
                         workingDirectory: WineBackend.resolvedWorkingDirectory(for: app),
-                        waitsForChildProcesses: true,
+                        // The host owns the game lifetime. Shared services can retain its pipes.
+                        waitsForChildProcesses: false,
                         notes: directCmd.notes
                     )
                 } else {
@@ -1809,15 +1815,28 @@ final class AppModel: ObservableObject {
             return
         }
         let siblings = Self.activeAppIDs(in: prefix.id, excluding: app.id, apps: apps, tracker: tracker)
-        if prefix.sharedWindows == true || !siblings.isEmpty {
-            _ = tracker.stop(id: app.id)
-            return
-        }
+        guard let session = tracker.session(for: app.id), session.state.isRunning else { return }
         let backend = self.backend
         let tracker = self.tracker
         Task.detached(priority: .userInitiated) {
-            Self.stopPrefixGracefully(prefix: prefix, runtime: runtime, backend: backend, tracker: tracker, appIDs: [app.id])
+            if session.command.environment["BLACKWINE_HOST_MANAGED"] == "1" {
+                // The host owns cancellation and the shutdown reply. Do not race it with wineboot.
+                _ = session.stop(grace: 8)
+            } else if prefix.sharedWindows == true || !siblings.isEmpty {
+                Self.stopSharedSession(session, app: app, prefix: prefix)
+            } else {
+                Self.stopPrefixGracefully(prefix: prefix, runtime: runtime, backend: backend, tracker: tracker, appIDs: [app.id])
+            }
         }
+    }
+
+    nonisolated private static func stopSharedSession(_ session: LaunchSession, app: WindowsApp, prefix: WinePrefix) {
+        let path = prefix.path.path
+        let owned = PrefixProcessInspector.appProcesses(
+            executable: app.executableURL, rootPID: session.processIdentifier, inPrefix: path
+        )
+        _ = session.stop(grace: 2)
+        PrefixProcessInspector.terminateProcesses(pids: Set(owned.map(\.pid)), inPrefix: path)
     }
 
     func prepareForTermination() async {
@@ -1827,12 +1846,17 @@ final class AppModel: ObservableObject {
         let activeIDs = tracker.activeSessionIDs
         let appsByID = Dictionary(uniqueKeysWithValues: apps.map { ($0.id, $0) })
         var prefixesToStop: [UUID: (prefix: WinePrefix, appIDs: [UUID])] = [:]
+        var individual: [(LaunchSession, WindowsApp, WinePrefix)] = []
 
         for id in activeIDs {
             if hasDelegatedGame(id) { continue }
             if let app = appsByID[id],
-               let prefix = try? prefixManager.launchPrefix(for: app, runtimeID: runtime.id),
-               prefix.sharedWindows != true {
+               let prefix = try? prefixManager.launchPrefix(for: app, runtimeID: runtime.id) {
+                if let session = tracker.session(for: id),
+                   prefix.sharedWindows == true || session.command.environment["BLACKWINE_HOST_MANAGED"] == "1" {
+                    individual.append((session, app, prefix))
+                    continue
+                }
                 var entry = prefixesToStop[prefix.id] ?? (prefix: prefix, appIDs: [])
                 entry.appIDs.append(id)
                 prefixesToStop[prefix.id] = entry
@@ -1842,9 +1866,20 @@ final class AppModel: ObservableObject {
         }
 
         let targets = Array(prefixesToStop.values)
+        let sessions = individual
         await withCheckedContinuation { cont in
             DispatchQueue.global(qos: .userInitiated).async {
                 let group = DispatchGroup()
+                for (session, app, prefix) in sessions {
+                    DispatchQueue.global(qos: .userInitiated).async(group: group) {
+                        if session.command.environment["BLACKWINE_HOST_MANAGED"] == "1" {
+                            _ = session.stop(grace: 8)
+                            session.waitUntilExit(timeout: 4.5)
+                        } else {
+                            Self.stopSharedSession(session, app: app, prefix: prefix)
+                        }
+                    }
+                }
                 for target in targets {
                     group.enter()
                     DispatchQueue.global(qos: .userInitiated).async {
@@ -1884,25 +1919,10 @@ final class AppModel: ObservableObject {
 
     private func activateRunningApp(_ app: WindowsApp, prefix: WinePrefix) {
         let prefixPath = prefix.path.path
-        let procs = PrefixProcessInspector.processes(inPrefix: prefixPath)
-        let preferred = procs.filter { !PrefixProcessInspector.isBackgroundService($0) } + procs.filter { PrefixProcessInspector.isBackgroundService($0) }
-        for proc in preferred {
-            if let running = NSRunningApplication(processIdentifier: proc.pid), !running.isTerminated {
-                NSApplication.shared.yieldActivation(to: running)
-                running.activate(from: .current, options: [])
-                break
-            }
-        }
-        DistributedNotificationCenter.default().postNotificationName(
-            NSNotification.Name("WineHostAppDidActivateNotification"),
-            object: nil,
-            userInfo: [
-                "ActivatingAppPID": NSNumber(value: ProcessInfo.processInfo.processIdentifier),
-                "ActivatingAppPrefix": prefixPath,
-                "ActivatingAppConfigDir": prefixPath,
-            ],
-            deliverImmediately: true
+        let procs = PrefixProcessInspector.appProcesses(
+            executable: app.executableURL, rootPID: tracker.session(for: app.id)?.processIdentifier, inPrefix: prefixPath
         )
+        WineWindowActivation(processes: procs).activate(inPrefix: prefixPath)
         showToast(t(en: "\(app.name) is already open", es: "\(app.name) ya está abierta"))
     }
 
@@ -1925,7 +1945,7 @@ final class AppModel: ObservableObject {
         var stillRunning = false
         for id in appIDs where tracker.session(for: id)?.state.isRunning == true {
             stillRunning = true
-            _ = tracker.stop(id: id)
+            _ = tracker.stop(id: id, grace: 4.5)
         }
 
         let remainingAfterGrace = PrefixProcessInspector.processes(inPrefix: prefixPath)

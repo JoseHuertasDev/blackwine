@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import BlackwineCore
+@testable import BlackwineCore
 import CoreGraphics
 import Darwin
 import Foundation
@@ -1025,6 +1025,101 @@ struct BlackwineCoreTests {
         #expect(killed >= 1)
         #expect(PrefixProcessInspector.processes(inPrefix: uniquePrefix.path).isEmpty)
         #expect(decoyProc.isRunning)
+    }
+
+    @Test("A shared Windows prefix keeps same-named launcher paths separate")
+    func launcherPathIsolation() {
+        let prefix = "/tmp/Portable"
+        let exe = URL(fileURLWithPath: prefix + "/drive_c/Program Files/GameA/launcher.exe")
+        func matches(_ command: String, prefixPath: String = "/tmp/Portable") -> Bool {
+            let proc = WinePrefixProcess(pid: 42, executablePath: "/bin/wine", commandLine: command, winePrefix: prefixPath)
+            return PrefixProcessInspector.matchesExecutable(proc, executable: exe, inPrefix: prefix)
+        }
+        #expect(matches(#"C:\Program Files\gamea\launcher.exe"#))
+        #expect(matches(#""C:\Program Files\GameA\Launcher.exe" --show"#))
+        #expect(matches(#"Z:\tmp\Portable\drive_c\Program Files\GameA\launcher.exe"#))
+        #expect(!matches(#"C:\Program Files\other\launcher.exe"#))
+        #expect(!matches("launcher.exe"))
+        #expect(!matches(#"C:\Program Files\gamea\launcher.exe"#, prefixPath: "/tmp/Other"))
+        #expect(!matches(#"C:\windows\system32\start.exe /wait C:\Program Files\gamea\launcher.exe"#))
+    }
+
+    @Test("PrefixProcessInspector tracks and terminates only one app's process tree in a shared prefix")
+    func prefixProcessInspectorProcessTreeIsolation() throws {
+        let sharedPrefix = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bw-shared-tree-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: sharedPrefix, withIntermediateDirectories: true)
+        defer {
+            PrefixProcessInspector.terminateRemainingProcesses(inPrefix: sharedPrefix.path, grace: 0.5)
+            try? FileManager.default.removeItem(at: sharedPrefix)
+        }
+
+        // Compile a tiny non-platform helper so KERN_PROCARGS2 exposes envp even with SIP enabled.
+        let helperURL = sharedPrefix.appendingPathComponent("bw-tree-helper")
+        let cc = Process()
+        cc.executableURL = URL(fileURLWithPath: "/usr/bin/cc")
+        cc.arguments = ["-x", "c", "-", "-o", helperURL.path]
+        let srcPipe = Pipe()
+        cc.standardInput = srcPipe
+        try cc.run()
+        let src = """
+        #include <unistd.h>
+        #include <string.h>
+        int main(int argc, char **argv) {
+            if (argc > 1 && strcmp(argv[1], "fork") == 0) {
+                if (fork() == 0) { execl(argv[0], argv[0], "child", (char *)0); _exit(1); }
+            }
+            sleep(30);
+            return 0;
+        }
+        """
+        srcPipe.fileHandleForWriting.write(Data(src.utf8))
+        try srcPipe.fileHandleForWriting.close()
+        cc.waitUntilExit()
+        #expect(cc.terminationStatus == 0)
+
+        var sharedEnv = ProcessInfo.processInfo.environment
+        sharedEnv["WINEPREFIX"] = sharedPrefix.path
+
+        // App A spawns a child process inside the shared prefix.
+        let appA = Process()
+        appA.executableURL = helperURL
+        appA.arguments = ["fork"]
+        appA.environment = sharedEnv
+        appA.standardOutput = FileHandle.nullDevice
+        appA.standardError = FileHandle.nullDevice
+        try appA.run()
+        defer { if appA.isRunning { appA.terminate() } }
+
+        // App B runs concurrently in the same shared prefix.
+        let appB = Process()
+        appB.executableURL = helperURL
+        appB.arguments = []
+        appB.environment = sharedEnv
+        appB.standardOutput = FileHandle.nullDevice
+        appB.standardError = FileHandle.nullDevice
+        try appB.run()
+        defer { if appB.isRunning { appB.terminate() } }
+
+        let readyDeadline = Date().addingTimeInterval(2.0)
+        while Date() < readyDeadline && PrefixProcessInspector.processes(inPrefix: sharedPrefix.path).count < 3 {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+
+        let treeA = PrefixProcessInspector.processTreePIDs(rootedAt: appA.processIdentifier, inPrefix: sharedPrefix.path)
+        #expect(treeA.contains(appA.processIdentifier))
+        #expect(treeA.count == 2)
+        #expect(!treeA.contains(appB.processIdentifier))
+        #expect(PrefixProcessInspector.hasOtherInteractiveProcess(inPrefix: sharedPrefix.path, excludingPIDs: treeA))
+
+        let killed = PrefixProcessInspector.terminateProcesses(pids: treeA, inPrefix: sharedPrefix.path, grace: 1.0)
+        #expect(killed == 2)
+        #expect(PrefixProcessInspector.processTreePIDs(rootedAt: appA.processIdentifier, inPrefix: sharedPrefix.path).isEmpty)
+        #expect(appB.isRunning)
+        #expect(!PrefixProcessInspector.hasOtherInteractiveProcess(
+            inPrefix: sharedPrefix.path,
+            excludingPIDs: [appB.processIdentifier]
+        ))
     }
 
     @Test("LaunchSession.stop finishes cleanly even when parent exited and background child holds pipe open")

@@ -7,8 +7,8 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private enum AgentClient { case claude, terminal, other }
-    @State private var agentClient: AgentClient = .claude
+    private enum Destination { case engine, about }
+    @State private var position = ScrollPosition(idType: Destination.self)
     @State private var showDeveloperDetails = false
 
     private var appVersionLabel: String {
@@ -26,12 +26,20 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Text(model.t(en: "Settings", es: "Ajustes"))
-                    .font(BWTypography.display)
-                    .tracking(BWTypography.displayTracking)
-                    .foregroundStyle(.white)
+                HStack(spacing: 16) {
+                    Text(model.t(en: "Settings", es: "Ajustes"))
+                        .font(BWTypography.display)
+                        .tracking(BWTypography.displayTracking)
+                        .foregroundStyle(.white)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    sectionLink(model.t(en: "Engine", es: "Motor"), .engine)
+                    Button(model.t(en: "Assistants", es: "Asistentes")) { model.section = .assistants }
+                        .buttonStyle(.link)
+                    sectionLink(model.t(en: "About", es: "Acerca de"), .about)
+                }
 
-                if !model.isSystemReady { readiness }
+                if !model.isSystemReady { readiness.id(Destination.engine) }
 
                 // Calm, plain-language consumer preferences
                 BWSurfaceCard {
@@ -81,10 +89,12 @@ struct SettingsView: View {
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
-                            Text(model.t(en: "Adjust existing titles in their details under Advanced options.",
-                                         es: "Para cambiar uno que ya agregaste, usá Opciones avanzadas en su ficha."))
-                                .font(.callout).foregroundStyle(.secondary)
                             Text(model.settings.defaultProfile.localizedSubtitle(language: model.resolvedLanguage))
+                                .font(BWTypography.subheadline)
+                                .contentTransition(.opacity)
+                                .animation(reduceMotion ? nil : BWMotion.hoverSpring, value: model.settings.defaultProfile)
+                            Text(model.t(en: "For existing titles, open Advanced options in the Library.",
+                                         es: "Para los que ya tenés, abrí Opciones avanzadas en su ficha."))
                                 .font(BWTypography.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -151,99 +161,9 @@ struct SettingsView: View {
                     .padding(20)
                 }
 
-                if model.isSystemReady { readiness }
+                if model.isSystemReady { readiness.id(Destination.engine) }
 
-                agentSettings
-
-                // About BlackWine, Support, Guides & Updates
-                BWSurfaceCard {
-                    VStack(alignment: .leading, spacing: 16) {
-                        let primary = model.primarySupportPlatform
-                        let secondary = model.secondarySupportPlatform
-                        HStack(spacing: 12) {
-                            BWBrandMark(size: 32)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("BlackWine")
-                                    .font(BWTypography.headline)
-                                    .foregroundStyle(.white)
-                                Text(model.t(
-                                    en: "Version \(appVersionLabel) · Free & Open Source (GPL-3.0)",
-                                    es: "Versión \(appVersionLabel) · Software libre (GPL-3.0)"
-                                ))
-                                .font(BWTypography.caption)
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                            }
-                            Spacer()
-                            Button {
-                                NSWorkspace.shared.open(primary.url)
-                            } label: {
-                                Label(
-                                    primary.primaryLabel(language: model.resolvedLanguage),
-                                    systemImage: primary.systemImage
-                                )
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .primary))
-
-                            Button {
-                                NSWorkspace.shared.open(secondary.url)
-                            } label: {
-                                Label(
-                                    secondary.shortLabel(language: model.resolvedLanguage),
-                                    systemImage: secondary.systemImage
-                                )
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
-                        }
-
-                        Divider().overlay(Color.white.opacity(0.08))
-
-                        HStack(spacing: 10) {
-                            Button(model.t(en: "Graphics Guide", es: "Guía gráfica")) {
-                                model.showGraphicsGuide = true
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
-
-                            Button(model.t(en: "Credits & Licenses", es: "Créditos y licencias")) {
-                                model.showOpenSourceNotices = true
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
-
-                            Button(model.t(en: "Terms & Diagnostics", es: "Términos y diagnóstico")) {
-                                model.showTermsSheet = true
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
-
-                            #if !STEAM_LAB
-                            Spacer()
-
-                            Button(model.isCheckingUpdates
-                                ? model.t(en: "Checking…", es: "Buscando…")
-                                : model.t(en: "Check for Updates", es: "Buscar actualizaciones")
-                            ) {
-                                model.checkForAppUpdates()
-                            }
-                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
-                            .disabled(model.isCheckingUpdates)
-                            #endif
-                        }
-
-                        if let updateMsg = model.appUpdateStatusMessage {
-                            HStack(spacing: 10) {
-                                Text(updateMsg)
-                                    .font(BWTypography.caption)
-                                    .foregroundStyle(Color.white.opacity(0.75))
-                                if let release = model.availableAppUpdate {
-                                    Button(model.t(en: "Download", es: "Descargar")) {
-                                        NSWorkspace.shared.open(release.url)
-                                    }
-                                    .buttonStyle(BWPressButtonStyle(variant: .primary))
-                                }
-                            }
-                        }
-                    }
-                    .padding(20)
-                }
+                about.id(Destination.about)
 
                 // Technical & developer details: collapsed by default so normal users never see Wine/FEX/DXMT jargon.
                 BWSurfaceCard {
@@ -313,14 +233,112 @@ struct SettingsView: View {
                     .padding(20)
                 }
             }
+            .scrollTargetLayout()
             .padding(24)
             .frame(maxWidth: 660, alignment: .leading)
         }
+        .scrollPosition($position)
         .scrollContentBackground(.hidden)
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: showDeveloperDetails)
         .onAppear {
             model.refreshSystemChecks()
         }
+    }
+
+    private var about: some View {
+        let primary = model.primarySupportPlatform
+        let secondary = model.secondarySupportPlatform
+        let buttonStyle = BWPressButtonStyle(variant: .secondary, fillsWidth: true, minHeight: 38)
+
+        return BWSurfaceCard {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    BWBrandMark(size: 32)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("BlackWine")
+                            .font(BWTypography.headline)
+                            .foregroundStyle(.white)
+                        Text(model.t(
+                            en: "Version \(appVersionLabel) · Free & Open Source (GPL-3.0)",
+                            es: "Versión \(appVersionLabel) · Software libre (GPL-3.0)"
+                        ))
+                        .font(BWTypography.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    }
+                }
+
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        #if !STEAM_LAB
+                        Button {
+                            model.checkForAppUpdates()
+                        } label: {
+                            Label(
+                                model.isCheckingUpdates
+                                    ? model.t(en: "Checking…", es: "Buscando…")
+                                    : model.t(en: "Check for Updates", es: "Buscar actualizaciones"),
+                                systemImage: "arrow.triangle.2.circlepath"
+                            )
+                        }
+                        .disabled(model.isCheckingUpdates)
+                        #endif
+
+                        Button { model.showGraphicsGuide = true } label: {
+                            Label(model.t(en: "Graphics Guide", es: "Guía gráfica"), systemImage: "display")
+                        }
+                    }
+
+                    HStack(spacing: 10) {
+                        Button { model.showOpenSourceNotices = true } label: {
+                            Label(model.t(en: "Credits & Licenses", es: "Créditos y licencias"), systemImage: "book")
+                        }
+                        Button { model.showTermsSheet = true } label: {
+                            Label(model.t(en: "Terms & Diagnostics", es: "Términos y diagnóstico"), systemImage: "doc.text")
+                        }
+                    }
+                }
+                .buttonStyle(buttonStyle)
+
+                if let updateMsg = model.appUpdateStatusMessage {
+                    HStack(spacing: 10) {
+                        Text(updateMsg)
+                            .font(BWTypography.caption)
+                            .foregroundStyle(Color.white.opacity(0.75))
+                        if let release = model.availableAppUpdate {
+                            Button(model.t(en: "Download", es: "Descargar")) {
+                                NSWorkspace.shared.open(release.url)
+                            }
+                            .buttonStyle(BWPressButtonStyle(variant: .primary))
+                        }
+                    }
+                }
+
+                Divider().overlay(Color.white.opacity(0.08))
+
+                HStack(spacing: 10) {
+                    Button { NSWorkspace.shared.open(primary.url) } label: {
+                        Label(primary.primaryLabel(language: model.resolvedLanguage), systemImage: primary.systemImage)
+                    }
+                    .buttonStyle(BWPressButtonStyle(variant: .primary, fillsWidth: true, minHeight: 38))
+
+                    Button { NSWorkspace.shared.open(secondary.url) } label: {
+                        Label(secondary.shortLabel(language: model.resolvedLanguage), systemImage: secondary.systemImage)
+                    }
+                    .buttonStyle(buttonStyle)
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    private func sectionLink(_ title: String, _ destination: Destination) -> some View {
+        Button(title) {
+            withAnimation(reduceMotion ? nil : BWMotion.uiSpring) {
+                position.scrollTo(id: destination, anchor: .top)
+            }
+        }
+        .buttonStyle(.link)
     }
 
     private var readiness: some View {
@@ -450,153 +468,6 @@ struct SettingsView: View {
         )
     }
 
-    private var agentSettings: some View {
-        BWSurfaceCard {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(model.t(en: "Connect an AI assistant", es: "Conectá tu asistente de IA"))
-                        .font(BWTypography.title)
-                    Text(model.t(
-                        en: "Ask your assistant to review a game’s last session or check how BlackWine runs it.",
-                        es: "Pedile que revise la última sesión de un juego o cómo lo ejecuta BlackWine."
-                    ))
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                }
-
-                Picker(model.t(en: "Assistant client", es: "Cliente del asistente"), selection: $agentClient) {
-                    Text("Claude Desktop").tag(AgentClient.claude)
-                    Text("Terminal").tag(AgentClient.terminal)
-                    Text(model.t(en: "Other MCP clients", es: "Otros clientes MCP")).tag(AgentClient.other)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-
-                if agentClient == .terminal {
-                    terminalSetup
-                } else {
-                    desktopSetup
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(20)
-        }
-        .onAppear { model.refreshAgentStatus() }
-    }
-
-    private var terminalSetup: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if model.cliStatus.isInstalledOnPath {
-                Label(model.t(en: "Commands linked in ~/.local/bin", es: "Comandos enlazados en ~/.local/bin"),
-                      systemImage: "checkmark.circle")
-                    .font(.headline)
-                Text(model.t(
-                    en: "Try blackwine --version in Terminal. If the command isn’t found, add ~/.local/bin to your PATH.",
-                    es: "Probá blackwine --version en Terminal. Si no encuentra el comando, agregá ~/.local/bin a tu PATH."
-                ))
-                .textSelection(.enabled)
-            } else {
-                Text(model.t(
-                    en: "Add blackwine and blackwinectl to ~/.local/bin without an administrator password.",
-                    es: "Agregá blackwine y blackwinectl a ~/.local/bin sin contraseña de administrador."
-                ))
-                Button(model.t(en: "Install commands", es: "Instalar comandos")) {
-                    model.installCLITool()
-                }
-                .buttonStyle(BWPressButtonStyle(variant: .primary))
-            }
-            Text(model.t(
-                en: "Terminal agents use your shell permissions. The MCP settings only apply to desktop clients.",
-                es: "Los agentes de terminal usan tus permisos de consola. Los ajustes de MCP solo se aplican a clientes de escritorio."
-            ))
-            .font(.callout)
-            .foregroundStyle(.secondary)
-        }
-    }
-
-    private var desktopSetup: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Label(
-                model.settings.mcpAllowWrites
-                    ? model.t(en: "Changes and execution allowed", es: "Cambios y ejecución permitidos")
-                    : model.t(en: "Read only", es: "Solo lectura"),
-                systemImage: model.settings.mcpAllowWrites ? "pencil" : "eye"
-            )
-            .font(.headline)
-            Text(model.t(
-                en: "Connected clients can read your library, sessions, logs and shared notes.",
-                es: "Los clientes conectados pueden leer tu biblioteca, sesiones, registros y notas compartidas."
-            ))
-
-            if agentClient == .claude {
-                Button(model.t(en: "Open extension in Claude…", es: "Abrir extensión en Claude…")) {
-                    model.openClaudeDesktopExtension()
-                }
-                .buttonStyle(BWPressButtonStyle(variant: .primary))
-                Text(model.t(
-                    en: "Confirm in Claude Desktop, then ask it to check which BlackWine runtime is installed.",
-                    es: "Confirmá en Claude Desktop y pedile que consulte qué motor de BlackWine tenés instalado."
-                ))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            } else {
-                Button(model.t(en: "Copy MCP configuration", es: "Copiar configuración MCP")) {
-                    model.copyMCPConfigToClipboard()
-                }
-                .buttonStyle(BWPressButtonStyle(variant: .primary))
-                Text(model.t(
-                    en: "Paste the JSON into your client’s MCP settings, then ask it to check your BlackWine runtime.",
-                    es: "Pegá el JSON en tu cliente MCP y pedile que consulte qué motor usa BlackWine."
-                ))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            }
-
-            Divider()
-            settingToggle(
-                title: model.t(en: "Allow changes and execution", es: "Permitir cambios y ejecución"),
-                subtitle: model.t(
-                    en: "All MCP clients can run installers, start or stop games, edit settings and change or delete notes.",
-                    es: "Todos los clientes MCP podrán ejecutar instaladores, abrir o cerrar juegos, cambiar ajustes y editar o borrar notas."
-                ),
-                isOn: agentPreference(\.mcpAllowWrites)
-            )
-            settingToggle(
-                title: model.t(en: "Hide personal paths", es: "Ocultar rutas personales"),
-                subtitle: model.t(
-                    en: "Hide your macOS username and home folder in MCP logs, sessions and shared notes.",
-                    es: "Oculta tu usuario y carpeta de inicio en registros, sesiones y notas de MCP."
-                ),
-                isOn: agentPreference(\.mcpRedactLogs)
-            )
-        }
-    }
-
-    private func agentPreference(_ key: WritableKeyPath<AppSettings, Bool>) -> Binding<Bool> {
-        Binding(
-            get: { model.settings[keyPath: key] },
-            set: { model.saveAgentPreference(key, value: $0) }
-        )
-    }
-
-    private func settingToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
-        HStack(alignment: .center, spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(BWTypography.headline)
-                Text(subtitle)
-                    .font(BWTypography.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Toggle(title, isOn: isOn)
-                .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(BWTheme.ember)
-        }
-    }
-
     private func requirementSymbol(_ status: RequirementStatus) -> String {
         switch status {
         case .ok: return "checkmark.circle.fill"
@@ -643,5 +514,25 @@ struct SettingsView: View {
         if rt.hasDXMTD3D12 { items.append("D3D12") }
         if rt.hasWineMetalGL { items.append("WineMetalGL") }
         return items.isEmpty ? "WineD3D" : items.joined(separator: " · ")
+    }
+}
+
+// Shared by Settings and Assistants.
+extension View {
+    func settingToggle(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(BWTypography.headline)
+                Text(subtitle)
+                    .font(BWTypography.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Toggle(title, isOn: isOn)
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .tint(BWTheme.ember)
+        }
     }
 }
