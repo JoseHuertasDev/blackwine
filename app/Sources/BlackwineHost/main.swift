@@ -403,7 +403,14 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
                 }
             }
             sampleTask?.cancel()
-            guard !self.launchBox.isStopRequested else { return }
+            if self.launchBox.isStopRequested {
+                if let hostSessionID {
+                    _ = try? sessionStore.finishSession(
+                        sessionID: hostSessionID, launchState: finalState, stopRequested: true
+                    )
+                }
+                return
+            }
             let peakRam = PrefixResourceSampler.currentResidentBytes(inPrefix: prefix.path.path)
 
             if !isManaged {
