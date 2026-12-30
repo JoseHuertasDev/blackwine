@@ -738,6 +738,42 @@ struct AgentPlatformTests {
         #expect(finishedSup.signal == 15)
         #expect(finishedSup.stopRequested == true)
         #expect(finishedSup.supervisorPID == nil)
+
+        // (e) `stop --prefix` actually terminates live prefix processes and reports honest stoppedPIDs/remainingPIDs.
+        let stopPrefixMgr = PrefixManager(storageRoot: dataDir)
+        let sharedPref = try stopPrefixMgr.sharedWindowsPrefix(runtimeID: fakeRuntime.id)
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        sleeper.arguments = ["30"]
+        var sleepEnv = ProcessInfo.processInfo.environment
+        sleepEnv["WINEPREFIX"] = sharedPref.path.path
+        sleeper.environment = sleepEnv
+        try sleeper.run()
+        defer {
+            if sleeper.isRunning { sleeper.terminate() }
+        }
+        let sleeperPID = sleeper.processIdentifier
+        let prefSess = try sStore.beginSession(
+            sessionID: "20261229-221000-prefstop-1",
+            origin: .cli,
+            app: app,
+            peArch: "x86-64",
+            prefix: sharedPref,
+            runtime: fakeRuntime,
+            command: cmd,
+            logLevel: .standard,
+            pid: sleeperPID
+        )
+        let stopResp = try runCLI(["stop", "--prefix", "shared", "--json"])
+        #expect(stopResp.status == 0)
+        let stopData = stopResp.json["data"] as? [String: Any]
+        let stoppedList = (stopData?["stoppedPIDs"] as? [Int]) ?? []
+        let remainingList = (stopData?["remainingPIDs"] as? [Int]) ?? [-1]
+        #expect(stoppedList.contains(Int(sleeperPID)))
+        #expect(remainingList.isEmpty)
+        #expect(!sleeper.isRunning)
+        let updatedPrefSess = try sStore.get(sessionID: prefSess.sessionID, reconcileRunning: false)
+        #expect(updatedPrefSess.stopRequested == true)
     }
 }
 

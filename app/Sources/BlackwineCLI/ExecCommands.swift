@@ -449,7 +449,26 @@ enum ExecCommands {
     struct StopResult: Encodable {
         let target: String
         let stoppedPIDs: [Int32]
+        let remainingPIDs: [Int32]
         let forced: Bool
+    }
+
+    private static func isPIDAlive(_ pid: Int32) -> Bool {
+        pid > 0 && (kill(pid, 0) == 0 || errno == EPERM)
+    }
+
+    private static func waitForPIDsToExit(_ pids: [Int32], timeout: TimeInterval) -> (stopped: [Int32], remaining: [Int32]) {
+        guard !pids.isEmpty else { return ([], []) }
+        let deadline = Date().addingTimeInterval(max(0.05, timeout))
+        while Date() < deadline {
+            if pids.allSatisfy({ !isPIDAlive($0) }) {
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.03)
+        }
+        let remaining = pids.filter { isPIDAlive($0) }
+        let stopped = pids.filter { !isPIDAlive($0) }
+        return (stopped, remaining)
     }
 
     static func runStop(args: [String], ctx: CLIContext) {
@@ -468,46 +487,100 @@ enum ExecCommands {
                     throw BlackwineError.invalidArgument("Unexpected extra argument: \(parsed.positionals[1])")
                 }
                 let record = try ctx.sessionStore.get(sessionID: sessionRef)
-                var stopped: [Int32] = []
-                if let pid = record.pid, pid > 0, (kill(pid, 0) == 0 || errno == EPERM) {
+                var signaled: [Int32] = []
+                if let pid = record.pid, isPIDAlive(pid) {
                     ctx.sessionStore.markStopRequested(for: record.sessionID)
                     _ = kill(pid, force ? SIGKILL : SIGTERM)
-                    stopped.append(pid)
-                } else if let sup = record.supervisorPID, sup > 0, (kill(sup, 0) == 0 || errno == EPERM) {
+                    signaled.append(pid)
+                } else if let sup = record.supervisorPID, isPIDAlive(sup) {
                     ctx.sessionStore.markStopRequested(for: record.sessionID)
                     if force {
                         _ = kill(sup, SIGKILL)
-                        stopped.append(sup)
+                        signaled.append(sup)
                     }
                 }
-                let result = StopResult(target: "session:\(record.sessionID)", stoppedPIDs: stopped, forced: force)
+                let outcome = waitForPIDsToExit(signaled, timeout: force ? 1.0 : 2.0)
+                let result = StopResult(
+                    target: "session:\(record.sessionID)",
+                    stoppedPIDs: outcome.stopped,
+                    remainingPIDs: outcome.remaining,
+                    forced: force
+                )
                 CLIOutput.emit(result, json: ctx.json) {
-                    "Sent \(force ? "SIGKILL" : "SIGTERM") to session \(record.sessionID) (pids: \(stopped))."
+                    "Sent \(force ? "SIGKILL" : "SIGTERM") to session \(record.sessionID) (stopped: \(outcome.stopped), remaining: \(outcome.remaining))."
                 }
                 return
             }
 
             if let prefixRef = parsed.string("--prefix") {
                 let prefix = try ctx.resolvePrefix(prefixRef)
-                for rec in ctx.sessionStore.list(runningOnly: true, limit: 50, reconcileRunning: false)
-                where rec.prefixPath == prefix.path.path {
+                let runningSessions = ctx.sessionStore.list(runningOnly: true, limit: 50, reconcileRunning: false)
+                    .filter { $0.prefixPath == prefix.path.path }
+                for rec in runningSessions {
                     ctx.sessionStore.markStopRequested(for: rec.sessionID)
                 }
-                let procs = PrefixProcessInspector.processes(inPrefix: prefix.path.path)
+                let initialPIDs = Array(Set(
+                    PrefixProcessInspector.processes(inPrefix: prefix.path.path).map(\.pid)
+                    + runningSessions.compactMap(\.pid).filter { isPIDAlive($0) }
+                )).sorted()
+
                 if let runtime = ctx.backend.discoverRuntime(probeVersion: false) {
-                    let cmd = force
-                        ? ctx.backend.forceStopPrefixCommand(prefix: prefix, runtime: runtime)
-                        : ctx.backend.endSessionCommand(prefix: prefix, runtime: runtime)
-                    let session = LaunchSession(command: cmd)
-                    try? session.start()
-                    _ = session.waitUntilExit(timeout: 4.0)
+                    if force {
+                        let forceKill = LaunchSession(command: ctx.backend.forceStopPrefixCommand(prefix: prefix, runtime: runtime))
+                        try? forceKill.start()
+                        _ = forceKill.waitUntilExit(timeout: 2.5)
+                    } else {
+                        // 1. Try graceful Windows session shutdown so GUI apps can flush state.
+                        let endSession = LaunchSession(command: ctx.backend.endSessionCommand(prefix: prefix, runtime: runtime))
+                        try? endSession.start()
+                        _ = endSession.waitUntilExit(timeout: 2.5)
+
+                        // 2. If processes remain (e.g. console apps or apps without a WM_ENDSESSION loop),
+                        //    ask wineserver to terminate the prefix cleanly (`wineserver -k`).
+                        if !PrefixProcessInspector.processes(inPrefix: prefix.path.path).isEmpty
+                            || initialPIDs.contains(where: { isPIDAlive($0) }) {
+                            let stopCmd = LaunchSession(command: ctx.backend.stopPrefixCommand(prefix: prefix, runtime: runtime))
+                            try? stopCmd.start()
+                            _ = stopCmd.waitUntilExit(timeout: 2.5)
+                        }
+                    }
                 }
+
                 if force {
                     PrefixProcessInspector.terminateRemainingProcesses(inPrefix: prefix.path.path, grace: 1.0)
+                    for pid in initialPIDs where isPIDAlive(pid) {
+                        _ = kill(pid, SIGKILL)
+                    }
+                    _ = waitForPIDsToExit(initialPIDs, timeout: 1.0)
+                } else {
+                    // 3. Send graceful SIGTERM to any remaining prefix processes that survived wineserver -k.
+                    let survivors = Set(
+                        PrefixProcessInspector.processes(inPrefix: prefix.path.path).map(\.pid)
+                        + initialPIDs.filter { isPIDAlive($0) }
+                    )
+                    if !survivors.isEmpty {
+                        for pid in survivors {
+                            _ = kill(pid, SIGTERM)
+                        }
+                        _ = waitForPIDsToExit(Array(survivors), timeout: 2.0)
+                    }
                 }
-                let result = StopResult(target: "prefix:\(prefix.name)", stoppedPIDs: procs.map(\.pid), forced: force)
+
+                let stillAliveSet = Set(
+                    PrefixProcessInspector.processes(inPrefix: prefix.path.path).map(\.pid)
+                    + initialPIDs.filter { isPIDAlive($0) }
+                )
+                let stoppedPIDs = initialPIDs.filter { !stillAliveSet.contains($0) }
+                let remainingPIDs = Array(stillAliveSet).sorted()
+
+                let result = StopResult(
+                    target: "prefix:\(prefix.name)",
+                    stoppedPIDs: stoppedPIDs,
+                    remainingPIDs: remainingPIDs,
+                    forced: force
+                )
                 CLIOutput.emit(result, json: ctx.json) {
-                    "Stopped prefix \(prefix.name) (force=\(force ? "yes" : "no"))."
+                    "Stopped prefix \(prefix.name) (force=\(force ? "yes" : "no"), stopped=\(stoppedPIDs.count), remaining=\(remainingPIDs.count))."
                 }
                 return
             }
@@ -515,17 +588,23 @@ enum ExecCommands {
             if let appRef = parsed.string("--app") {
                 let app = try ctx.resolveApp(appRef)
                 let running = ctx.sessionStore.list(appID: app.id, runningOnly: true, limit: 10)
-                var stopped: [Int32] = []
+                var signaled: [Int32] = []
                 for rec in running {
-                    if let pid = rec.pid, pid > 0, (kill(pid, 0) == 0 || errno == EPERM) {
+                    if let pid = rec.pid, isPIDAlive(pid) {
                         ctx.sessionStore.markStopRequested(for: rec.sessionID)
                         _ = kill(pid, force ? SIGKILL : SIGTERM)
-                        stopped.append(pid)
+                        signaled.append(pid)
                     }
                 }
-                let result = StopResult(target: "app:\(app.name)", stoppedPIDs: stopped, forced: force)
+                let outcome = waitForPIDsToExit(signaled, timeout: force ? 1.0 : 2.0)
+                let result = StopResult(
+                    target: "app:\(app.name)",
+                    stoppedPIDs: outcome.stopped,
+                    remainingPIDs: outcome.remaining,
+                    forced: force
+                )
                 CLIOutput.emit(result, json: ctx.json) {
-                    "Stopped \(stopped.count) running session(s) for \(app.name)."
+                    "Stopped \(outcome.stopped.count) running session(s) for \(app.name) (remaining: \(outcome.remaining.count))."
                 }
                 return
             }
