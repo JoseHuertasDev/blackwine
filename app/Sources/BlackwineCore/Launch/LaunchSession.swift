@@ -94,6 +94,10 @@ public final class LaunchSession: @unchecked Sendable {
 
     public var lines: [LogLine] { lock.withLock { _lines } }
     public var state: LaunchState { lock.withLock { _state } }
+    public var processIdentifier: Int32? {
+        let pid = process.processIdentifier
+        return pid > 0 ? pid : nil
+    }
 
     public func start() throws {
         try start(capturingOutput: true)
@@ -383,7 +387,7 @@ public final class ProcessTracker: @unchecked Sendable {
     }
 
     @discardableResult
-    public func stop(id: UUID) -> Bool {
-        session(for: id)?.stop() ?? false
+    public func stop(id: UUID, grace: TimeInterval = 3) -> Bool {
+        session(for: id)?.stop(grace: grace) ?? false
     }
 }

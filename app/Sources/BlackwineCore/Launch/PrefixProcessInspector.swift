@@ -138,6 +138,127 @@ public enum PrefixProcessInspector {
         processes(inPrefix: prefixPath).contains { !isBackgroundService($0) }
     }
 
+    private static let genericWrapperNames: Set<String> = [
+        "cmd", "cmd.exe",
+        "start", "start.exe",
+        "wine", "wine.exe", "wine64", "wine64.exe",
+        "powershell", "powershell.exe",
+        "msiexec", "msiexec.exe",
+        "wscript", "wscript.exe",
+        "cscript", "cscript.exe",
+    ]
+
+    public static func parentPID(of pid: Int32) -> Int32? {
+        guard pid > 0 else { return nil }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        let res = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size)
+        guard res == size else { return nil }
+        return Int32(info.pbi_ppid)
+    }
+
+    /// Returns PIDs of all processes in `prefixPath` that are `rootPID` or descend from it.
+    public static func processTreePIDs(rootedAt rootPID: Int32, inPrefix prefixPath: String) -> Set<Int32> {
+        guard rootPID > 0 else { return [] }
+        let procs = processes(inPrefix: prefixPath)
+        var matching: Set<Int32> = []
+        var parentCache: [Int32: Int32] = [:]
+
+        func resolveParent(_ pid: Int32) -> Int32? {
+            if let cached = parentCache[pid] { return cached > 0 ? cached : nil }
+            let ppid = parentPID(of: pid) ?? 0
+            parentCache[pid] = ppid
+            return ppid > 0 ? ppid : nil
+        }
+
+        for proc in procs {
+            if proc.pid == rootPID {
+                matching.insert(proc.pid)
+                continue
+            }
+            var current = proc.pid
+            var depth = 0
+            while depth < 24, let ppid = resolveParent(current), ppid > 1 {
+                if ppid == rootPID {
+                    matching.insert(proc.pid)
+                    break
+                }
+                if ppid == current { break }
+                current = ppid
+                depth += 1
+            }
+        }
+        return matching
+    }
+
+    /// Interactive processes in `prefixPath` matching a specific `.exe` name (excluding generic shells).
+    public static func matchingInteractiveProcesses(
+        executableName: String,
+        inPrefix prefixPath: String
+    ) -> [WinePrefixProcess] {
+        let lower = executableName.lowercased()
+        guard !lower.isEmpty, !genericWrapperNames.contains(lower) else { return [] }
+        return processes(inPrefix: prefixPath).filter { proc in
+            !isBackgroundService(proc) && proc.programName == lower
+        }
+    }
+
+    /// Returns `true` if `prefixPath` has interactive processes outside `excludingPIDs`
+    /// (and optionally outside processes matching `excludingExecutableName`).
+    public static func hasOtherInteractiveProcess(
+        inPrefix prefixPath: String,
+        excludingPIDs: Set<Int32>,
+        excludingExecutableName: String? = nil
+    ) -> Bool {
+        let excludedExe = excludingExecutableName?.lowercased()
+        let shouldExcludeExe = excludedExe.map { !$0.isEmpty && !genericWrapperNames.contains($0) } ?? false
+        return processes(inPrefix: prefixPath).contains { proc in
+            guard !isBackgroundService(proc) else { return false }
+            if excludingPIDs.contains(proc.pid) { return false }
+            if shouldExcludeExe, proc.programName == excludedExe { return false }
+            return true
+        }
+    }
+
+    /// Sends `SIGTERM` to a targeted set of PIDs scoped to `prefixPath`, waits up to `grace` seconds,
+    /// and escalates to `SIGKILL` for survivors still belonging to `prefixPath`.
+    @discardableResult
+    public static func terminateProcesses(
+        pids: Set<Int32>,
+        inPrefix prefixPath: String,
+        grace: TimeInterval = 1.5
+    ) -> Int {
+        guard !pids.isEmpty else { return 0 }
+        let initial = processes(inPrefix: prefixPath).filter { pids.contains($0.pid) }
+        guard !initial.isEmpty else { return 0 }
+
+        for proc in initial {
+            _ = kill(proc.pid, SIGTERM)
+        }
+
+        let deadline = Date().addingTimeInterval(max(0.1, grace))
+        while Date() < deadline {
+            let remaining = processes(inPrefix: prefixPath).filter { pids.contains($0.pid) }
+            if remaining.isEmpty {
+                return initial.count
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+
+        let survivors = processes(inPrefix: prefixPath).filter { pids.contains($0.pid) }
+        for proc in survivors {
+            _ = kill(proc.pid, SIGKILL)
+        }
+        if !survivors.isEmpty {
+            let killDeadline = Date().addingTimeInterval(0.5)
+            while Date() < killDeadline &&
+                    processes(inPrefix: prefixPath).contains(where: { pids.contains($0.pid) }) {
+                Thread.sleep(forTimeInterval: 0.04)
+            }
+        }
+        return initial.count
+    }
+
     /// Sends `SIGTERM` to every remaining process in `prefixPath`, waits up to `grace` seconds,
     /// and escalates to `SIGKILL` for any stragglers (e.g., processes orphaned after a `wineserver` crash).
     @discardableResult

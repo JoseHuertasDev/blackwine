@@ -1643,14 +1643,46 @@ final class AppModel: ObservableObject {
             return
         }
         let siblings = Self.activeAppIDs(in: prefix.id, excluding: app.id, apps: apps, tracker: tracker)
-        if prefix.sharedWindows == true || !siblings.isEmpty {
-            _ = tracker.stop(id: app.id)
-            return
-        }
+        let sessionPID = tracker.session(for: app.id)?.processIdentifier
+        let exeName = app.executableURL.lastPathComponent
+        let prefixPath = prefix.path.path
         let backend = self.backend
         let tracker = self.tracker
+
         Task.detached(priority: .userInitiated) {
-            Self.stopPrefixGracefully(prefix: prefix, runtime: runtime, backend: backend, tracker: tracker, appIDs: [app.id])
+            var ourPIDs: Set<Int32> = []
+            if let sessionPID {
+                ourPIDs.formUnion(PrefixProcessInspector.processTreePIDs(rootedAt: sessionPID, inPrefix: prefixPath))
+            }
+            for proc in PrefixProcessInspector.matchingInteractiveProcesses(executableName: exeName, inPrefix: prefixPath) {
+                ourPIDs.insert(proc.pid)
+                ourPIDs.formUnion(PrefixProcessInspector.processTreePIDs(rootedAt: proc.pid, inPrefix: prefixPath))
+            }
+
+            let hasOtherApps = !siblings.isEmpty || PrefixProcessInspector.hasOtherInteractiveProcess(
+                inPrefix: prefixPath,
+                excludingPIDs: ourPIDs,
+                excludingExecutableName: exeName
+            )
+
+            if !hasOtherApps {
+                Self.stopPrefixGracefully(prefix: prefix, runtime: runtime, backend: backend, tracker: tracker, appIDs: [app.id])
+                return
+            }
+
+            // Another app is genuinely running in this shared prefix: give BlackwineHost
+            // time to close its own process tree, then clean up any surviving children of this app.
+            let session = tracker.session(for: app.id)
+            _ = tracker.stop(id: app.id, grace: 4.5)
+            _ = session?.waitUntilExit(timeout: 5.0)
+            var survivors = ourPIDs
+            for proc in PrefixProcessInspector.matchingInteractiveProcesses(executableName: exeName, inPrefix: prefixPath) {
+                survivors.insert(proc.pid)
+                survivors.formUnion(PrefixProcessInspector.processTreePIDs(rootedAt: proc.pid, inPrefix: prefixPath))
+            }
+            if !survivors.isEmpty {
+                PrefixProcessInspector.terminateProcesses(pids: survivors, inPrefix: prefixPath, grace: 1.5)
+            }
         }
     }
 
@@ -1665,8 +1697,7 @@ final class AppModel: ObservableObject {
         for id in activeIDs {
             if hasDelegatedGame(id) { continue }
             if let app = appsByID[id],
-               let prefix = try? prefixManager.launchPrefix(for: app, runtimeID: runtime.id),
-               prefix.sharedWindows != true {
+               let prefix = try? prefixManager.launchPrefix(for: app, runtimeID: runtime.id) {
                 var entry = prefixesToStop[prefix.id] ?? (prefix: prefix, appIDs: [])
                 entry.appIDs.append(id)
                 prefixesToStop[prefix.id] = entry
@@ -1719,12 +1750,28 @@ final class AppModel: ObservableObject {
     private func activateRunningApp(_ app: WindowsApp, prefix: WinePrefix) {
         let prefixPath = prefix.path.path
         let procs = PrefixProcessInspector.processes(inPrefix: prefixPath)
-        let preferred = procs.filter { !PrefixProcessInspector.isBackgroundService($0) } + procs.filter { PrefixProcessInspector.isBackgroundService($0) }
+        let interactive = procs.filter { !PrefixProcessInspector.isBackgroundService($0) }
+        var onScreenPIDs: Set<Int32> = []
+        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] {
+            for entry in list {
+                guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0,
+                      let ownerPID = entry[kCGWindowOwnerPID as String] as? Int32, ownerPID > 0 else { continue }
+                if let alpha = entry[kCGWindowAlpha as String] as? Double, alpha <= 0.0 { continue }
+                onScreenPIDs.insert(ownerPID)
+            }
+        }
+        let windowed = interactive.filter { onScreenPIDs.contains($0.pid) }
+        let preferred = !windowed.isEmpty
+            ? windowed
+            : (interactive + procs.filter { PrefixProcessInspector.isBackgroundService($0) })
         for proc in preferred {
             if let running = NSRunningApplication(processIdentifier: proc.pid), !running.isTerminated {
                 NSApplication.shared.yieldActivation(to: running)
                 running.activate(from: .current, options: [])
-                break
+                if onScreenPIDs.contains(proc.pid) {
+                    break
+                }
             }
         }
         DistributedNotificationCenter.default().postNotificationName(
@@ -1759,7 +1806,7 @@ final class AppModel: ObservableObject {
         var stillRunning = false
         for id in appIDs where tracker.session(for: id)?.state.isRunning == true {
             stillRunning = true
-            _ = tracker.stop(id: id)
+            _ = tracker.stop(id: id, grace: 4.5)
         }
 
         let remainingAfterGrace = PrefixProcessInspector.processes(inPrefix: prefixPath)
