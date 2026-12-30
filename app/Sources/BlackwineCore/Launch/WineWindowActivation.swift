@@ -15,7 +15,10 @@ public struct WineWindowActivation {
     }
 
     init(processes: [WinePrefixProcess], windows: [[String: Any]]) {
-        let pids = processes.filter { !PrefixProcessInspector.isBackgroundService($0) }.map(\.pid)
+        // start.exe belongs to the session for cleanup but cannot show a window.
+        let pids = processes.filter {
+            $0.programName != "start.exe" && !PrefixProcessInspector.isBackgroundService($0)
+        }.map(\.pid)
         candidates = pids
         // WindowServer returns front-to-back order. Wine places topmost launch
         // dialogs just above the Dock. Status items and menus sit above that.

@@ -1053,7 +1053,7 @@ struct BlackwineCoreTests {
         for (title, publisher, native) in [("Where Winds Meet", "Netease", true),
                                            ("Where Winds Meet", "Other", false), ("Other", "Netease", false)] {
             try "\(title)\0\(publisher)\0".data(using: .utf16LittleEndian)!.write(to: file)
-            #expect(AppCompatibility.prefersNativeSony(file) == native)
+            #expect(AppCompatibility.isWhereWindsMeetLauncher(file) == native)
         }
     }
 

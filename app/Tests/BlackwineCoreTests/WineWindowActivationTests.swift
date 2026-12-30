@@ -25,6 +25,15 @@ struct WineWindowActivationTests {
         #expect(result.targets == [2])
     }
 
+    @Test func hiddenLauncherIsTheOnlyTargetEvenWithStartWrappers() {
+        let result = WineWindowActivation(
+            processes: [process(1, "launcher.exe"), process(2, "start.exe"), process(3, "explorer.exe")],
+            windows: []
+        )
+        #expect(!result.hasVisibleWindow)
+        #expect(result.targets == [1])
+    }
+
     @Test func topmostProgressWindowCountsAsVisible() {
         let result = WineWindowActivation(processes: [process(1, "launcher.exe")], windows: [
             window(1, level: Int(CGWindowLevelForKey(.dockWindow)) + 1),
