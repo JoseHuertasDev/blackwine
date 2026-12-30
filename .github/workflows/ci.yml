@@ -1,10 +1,10 @@
 name: CI
 
+# Local CI via `zsh scripts/signoff.sh` is the primary verification gate.
+# This workflow is manual-only to avoid burning free-tier GitHub Actions
+# minutes or failing on starved hosted macOS runners.
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -22,11 +22,14 @@ jobs:
       - name: Install zsh
         run: sudo apt-get update && sudo apt-get install -y zsh
       - name: Run cleanroom check
-        run: zsh tools/cleanroom/check.sh
-      - name: Verify docs map and links
+        run: zsh tools/cleanroom/check.sh --repo-only
+      - name: Verify docs map, links, and script tests
         run: |
           python3 tools/docs/links.py --map
           python3 tools/docs/links.py
+          python3 tools/docs/test_links.py
+          python3 scripts/test_publish_beta.py
+          python3 tools/signoff/test_signoff.py
 
   telemetry-worker-tests:
     name: Telemetry Worker Tests

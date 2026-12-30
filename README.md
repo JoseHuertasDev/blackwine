@@ -73,6 +73,25 @@ zsh scripts/release.sh 1.0.0
 # zsh scripts/release.sh 1.0.0 --no-embed-runtime
 ```
 
+## Local CI & Signoff
+
+BlackWine runs verification locally on Apple Silicon instead of relying on hosted GitHub Actions runners. The signoff CLI runs the full check suite (clean-room boundaries, docs map/links/tests, release & signoff script tests, telemetry worker tests, and `swift test`) and posts a GitHub commit status with context `signoff` via `gh api` (wire-compatible with `basecamp/gh-signoff`):
+
+```zsh
+# Run all checks locally while developing (works on a dirty working tree; does not contact GitHub)
+zsh scripts/signoff.sh run
+
+# Push a feature branch after all checks pass on a clean tree and post the `signoff` commit status
+zsh scripts/signoff.sh --push
+
+# Inspect signoff status for HEAD, or inspect/migrate branch protection on `main`
+zsh scripts/signoff.sh status
+zsh scripts/signoff.sh protection show
+zsh scripts/signoff.sh protection apply --yes
+```
+
+Pass `--strict-sources` before a release to also verify pinned external forks in `BW_HOME/src`. See [tools/README.md](tools/README.md) for all subcommands.
+
 ## Publish a beta
 
 Use a clean, full checkout with tags, a prepared Wine and FEX runtime in `BW_HOME` (defaults to `~/.blackwine`), and the clean sources and toolchains pinned in [sources.lock](sources.lock). Use a dedicated build directory if another session is using the runtime. Sign in with GitHub CLI and configure a Developer ID Application identity, the loader provisioning profile and the `blackwine-notary` keychain profile. Override the profile names with `BLACKWINE_LOADER_PROFILE` and `BLACKWINE_NOTARY_PROFILE`.
