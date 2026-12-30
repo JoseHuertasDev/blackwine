@@ -20,11 +20,11 @@ MULLION_FORK_SSH="git@github.com:JoseHuertasDev/mullion.git"
 MULLION_UPSTREAM="https://github.com/dttdrv/mullion.git"
 MULLION_TAG="mullion-beta.14"
 
-# Alloy Frame Generation helper sources (GPL-3.0; atomic upstream-PR commits on top of v3.0.2)
+# Alloy Frame Generation helper sources (GPL-3.0; BlackWine fork based on v3.0.2)
 ALLOY_FORK_HTTPS="https://github.com/JoseHuertasDev/alloy.git"
 ALLOY_FORK_SSH="git@github.com:JoseHuertasDev/alloy.git"
 ALLOY_UPSTREAM="https://github.com/FlakeIdea/alloy.git"
-ALLOY_TAG="alloy-beta.14"
+ALLOY_TAG="alloy-beta.16"
 
 # Cross-compilation & shader-compiler toolchains
 LLVM_MINGW_VERSION="20261020"
