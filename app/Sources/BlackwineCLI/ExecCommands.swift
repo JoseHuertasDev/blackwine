@@ -540,7 +540,7 @@ enum ExecCommands {
                 MCP bundled: \(status.bundledMCPPath ?? "not found")
                 MCPB bundled: \(status.bundledMCPBPath ?? "not found")
                 Skill bundled: \(status.bundledSkillPath ?? "not found")
-                CLI symlink: \(status.installedSymlinkPath) (installed=\(status.isInstalledOnPath ? "yes" : "no"))
+                CLI links: \(status.installedAliasPath) & \(status.installedSymlinkPath) (installed=\(status.isInstalledOnPath ? "yes" : "no"))
                 """
             }
         case "install-cli":
@@ -548,7 +548,7 @@ enum ExecCommands {
                 let link = try AgentIntegrationInstaller.installCLISymlink()
                 let status = AgentIntegrationInstaller.status()
                 CLIOutput.emit(status, json: ctx.json) {
-                    "Installed blackwinectl symlink at \(link.path). Ensure ~/.local/bin is in your PATH."
+                    "Installed 'blackwine' and 'blackwinectl' symlinks in \(link.deletingLastPathComponent().path). Ensure ~/.local/bin is in your PATH."
                 }
             } catch {
                 CLIOutput.fail(error.localizedDescription, code: "install_error", json: ctx.json)

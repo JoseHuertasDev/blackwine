@@ -11,11 +11,25 @@ struct BlackwineCLI {
         let ctx = CLIContext(json: jsonMode)
 
         guard let command = rawArgs.first else {
-            printUsage()
+            print(CLIHelp.mainUsage())
             exit(0)
         }
 
         let rest = Array(rawArgs.dropFirst())
+
+        if command == "-h" || command == "--help" || command == "help" {
+            if let topic = rest.first, let subHelp = CLIHelp.commandHelp(for: topic) {
+                print(subHelp)
+            } else {
+                print(CLIHelp.mainUsage())
+            }
+            exit(0)
+        }
+
+        if CLIHelp.wantsHelp(rest), let subHelp = CLIHelp.commandHelp(for: command) {
+            print(subHelp)
+            exit(0)
+        }
 
         // Backwards-compatible shortcut invocation `blackwinectl --launch <UUID> [files...]`
         if command == "--launch" || command == "launch" {
@@ -70,53 +84,9 @@ struct BlackwineCLI {
             runWriteNotices(args: rest, json: jsonMode)
         case "extract-icon":
             runExtractIcon(args: rest, json: jsonMode)
-        case "-h", "--help", "help":
-            printUsage()
         default:
-            CLIOutput.fail("Unknown command: \(command). Run 'blackwinectl --help' for usage.", code: "unknown_command", json: jsonMode)
+            CLIOutput.fail("Unknown command: \(command). Run '\(CLIHelp.programName) --help' for usage.", code: "unknown_command", json: jsonMode)
         }
-    }
-
-    private static func printUsage() {
-        print("""
-        blackwinectl: Native ARM64 CLI for BlackWine (Wine 12+ ARM64/ARM64EC + FEX + Mullion/DXMT)
-        Add --json to any command for a versioned JSON envelope ({schema_version, ok, data|error}).
-
-        Architecture & System:
-          blackwinectl explain [all|overview|architecture|repos|paths|env|prefix|graphics|fex|limitations]
-          blackwinectl runtime [--probe]
-          blackwinectl status
-          blackwinectl system
-          blackwinectl requirements
-
-        Installed Ecosystem:
-          blackwinectl apps <list|get|add|update|remove> ...
-          blackwinectl stores scan
-          blackwinectl prefixes <list|inspect> [id|name|shared]
-          blackwinectl caches status
-          blackwinectl inspect <file.exe|msi>
-          blackwinectl ps [--prefix <id|name|shared|all>]
-
-        Sessions, Logs & Metrics:
-          blackwinectl sessions <list|get|diff|annotate|delete> ...
-          blackwinectl logs <session-id|latest> [--tail N] [--grep PAT] [--redact]
-          blackwinectl metrics <session-id|latest> [--samples]
-
-        Shared Agent Memory:
-          blackwinectl memory <list|search|get|add|update|delete|context> ...
-
-        Execution & Control:
-          blackwinectl launch <app-id|name> [--dry-run] [--detach] [--env K=V] [--arg ...] [files...]
-          blackwinectl run <file.exe|msi> [--prefix <id|shared>] [--cwd <dir>] [--env K=V] [--detach] [-- args...]
-          blackwinectl wine [--prefix <id|shared>] [--env K=V] [--detach] <tool> [args...]
-          blackwinectl stop [<session-id>|--app <id|name>|--prefix <id|shared>] [--force]
-          blackwinectl aot [status|compile]
-
-        Utilities & Agent Integration:
-          blackwinectl agent <status|install-cli|mcp-config>
-          blackwinectl write-notices <output.md> [--lang en|es]
-          blackwinectl extract-icon <file.exe> <output.icns>
-        """)
     }
 
     private static func runWriteNotices(args: [String], json: Bool) {

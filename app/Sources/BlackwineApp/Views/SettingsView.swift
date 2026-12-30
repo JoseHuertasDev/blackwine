@@ -265,8 +265,8 @@ struct SettingsView: View {
 
                         HStack(spacing: 10) {
                             Button(model.cliStatus.isInstalledOnPath
-                                ? model.t(en: "Reinstall blackwinectl", es: "Reinstalar blackwinectl")
-                                : model.t(en: "Install CLI (blackwinectl)", es: "Instalar CLI (blackwinectl)")
+                                ? model.t(en: "Reinstall CLI (blackwine)", es: "Reinstalar CLI (blackwine)")
+                                : model.t(en: "Install CLI (blackwine)", es: "Instalar CLI (blackwine)")
                             ) {
                                 model.installCLITool()
                             }
@@ -285,12 +285,12 @@ struct SettingsView: View {
 
                         Text(model.cliStatus.isInstalledOnPath
                             ? model.t(
-                                en: "CLI linked at \(model.cliStatus.installedSymlinkPath). Changes made by agents reload automatically while BlackWine is open.",
-                                es: "CLI enlazada en \(model.cliStatus.installedSymlinkPath). Los cambios de agentes se recargan solos con BlackWine abierta."
+                                en: "CLI linked at \(model.cliStatus.installedAliasPath) (+ blackwinectl). Changes made by agents reload automatically while BlackWine is open.",
+                                es: "CLI enlazada en \(model.cliStatus.installedAliasPath) (+ blackwinectl). Los cambios de agentes se recargan solos con BlackWine abierta."
                             )
                             : model.t(
-                                en: "Installs a symlink at ~/.local/bin/blackwinectl (no administrator password needed).",
-                                es: "Instala un enlace simbólico en ~/.local/bin/blackwinectl (sin contraseña de administrador)."
+                                en: "Installs 'blackwine' and 'blackwinectl' symlinks in ~/.local/bin (no administrator password needed).",
+                                es: "Instala los enlaces 'blackwine' y 'blackwinectl' en ~/.local/bin (sin contraseña de administrador)."
                             )
                         )
                         .font(BWTypography.caption)

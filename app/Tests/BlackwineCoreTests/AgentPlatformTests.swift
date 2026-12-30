@@ -497,6 +497,23 @@ struct AgentPlatformTests {
         let memEntries = (cliMemList.json["data"] as? [[String: Any]]) ?? []
         #expect(memEntries.count == 1)
         #expect((memEntries.first?["title"] as? String) == "MCP Proxy Verified")
+
+        // 4. Symlink installer creates both `blackwine` and `blackwinectl` and `-h` / subcommand `--help` adapt name.
+        let fakeBinDir = dataDir.appendingPathComponent("bin", isDirectory: true)
+        let aliasURL = try AgentIntegrationInstaller.installCLISymlink(installDirectory: fakeBinDir, sourceBinary: cliURL)
+        #expect(aliasURL.lastPathComponent == "blackwine")
+        #expect(FileManager.default.isExecutableFile(atPath: fakeBinDir.appendingPathComponent("blackwinectl").path))
+        let helpProc = Process()
+        helpProc.executableURL = aliasURL
+        helpProc.arguments = ["-h"]
+        let helpOut = Pipe()
+        helpProc.standardOutput = helpOut
+        try helpProc.run()
+        helpProc.waitUntilExit()
+        let helpText = String(decoding: helpOut.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        #expect(helpProc.terminationStatus == 0)
+        #expect(helpText.contains("blackwine: Native ARM64 CLI"))
+        #expect(helpText.contains("blackwine <command> --help"))
     }
 }
 

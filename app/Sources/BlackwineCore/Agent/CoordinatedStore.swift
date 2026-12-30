@@ -104,6 +104,7 @@ public enum AgentIntegrationInstaller {
         public var bundledMCPBPath: String?
         public var bundledSkillPath: String?
         public var installedSymlinkPath: String
+        public var installedAliasPath: String
         public var isInstalledOnPath: Bool
         public var resolvedSymlinkTarget: String?
 
@@ -113,6 +114,7 @@ public enum AgentIntegrationInstaller {
             bundledMCPBPath: String?,
             bundledSkillPath: String?,
             installedSymlinkPath: String,
+            installedAliasPath: String,
             isInstalledOnPath: Bool,
             resolvedSymlinkTarget: String?
         ) {
@@ -121,6 +123,7 @@ public enum AgentIntegrationInstaller {
             self.bundledMCPBPath = bundledMCPBPath
             self.bundledSkillPath = bundledSkillPath
             self.installedSymlinkPath = installedSymlinkPath
+            self.installedAliasPath = installedAliasPath
             self.isInstalledOnPath = isInstalledOnPath
             self.resolvedSymlinkTarget = resolvedSymlinkTarget
         }
@@ -190,20 +193,19 @@ public enum AgentIntegrationInstaller {
         let skill = locateResource(relativePath: "skills/blackwine/SKILL.md", fileManager: fileManager)
 
         let linkURL = installDirectory.appendingPathComponent("blackwinectl")
-        let dest = try? fileManager.destinationOfSymbolicLink(atPath: linkURL.path)
-        let isInstalled: Bool
-        if let dest, fileManager.isExecutableFile(atPath: dest) {
-            isInstalled = true
-        } else {
-            isInstalled = fileManager.isExecutableFile(atPath: linkURL.path)
-        }
+        let aliasURL = installDirectory.appendingPathComponent("blackwine")
+        let dest = (try? fileManager.destinationOfSymbolicLink(atPath: aliasURL.path))
+            ?? (try? fileManager.destinationOfSymbolicLink(atPath: linkURL.path))
+        let aliasOK = fileManager.isExecutableFile(atPath: aliasURL.path)
+        let ctlOK = fileManager.isExecutableFile(atPath: linkURL.path)
         return CLIStatus(
             bundledCLIPath: cli?.path,
             bundledMCPPath: mcp?.path,
             bundledMCPBPath: mcpb?.path,
             bundledSkillPath: skill?.path,
             installedSymlinkPath: linkURL.path,
-            isInstalledOnPath: isInstalled,
+            installedAliasPath: aliasURL.path,
+            isInstalledOnPath: aliasOK && ctlOK,
             resolvedSymlinkTarget: dest
         )
     }
@@ -218,12 +220,14 @@ public enum AgentIntegrationInstaller {
             throw BlackwineError.executableNotFound(path: "blackwinectl")
         }
         try fileManager.createDirectory(at: installDirectory, withIntermediateDirectories: true)
-        let linkURL = installDirectory.appendingPathComponent("blackwinectl")
-        if fileManager.fileExists(atPath: linkURL.path) || (try? fileManager.destinationOfSymbolicLink(atPath: linkURL.path)) != nil {
-            try fileManager.removeItem(at: linkURL)
+        for name in ["blackwine", "blackwinectl"] {
+            let linkURL = installDirectory.appendingPathComponent(name)
+            if fileManager.fileExists(atPath: linkURL.path) || (try? fileManager.destinationOfSymbolicLink(atPath: linkURL.path)) != nil {
+                try fileManager.removeItem(at: linkURL)
+            }
+            try fileManager.createSymbolicLink(at: linkURL, withDestinationURL: target)
         }
-        try fileManager.createSymbolicLink(at: linkURL, withDestinationURL: target)
-        return linkURL
+        return installDirectory.appendingPathComponent("blackwine")
     }
 
     public static func mcpClientConfigJSON(mcpBinaryPath: String? = nil) -> String {

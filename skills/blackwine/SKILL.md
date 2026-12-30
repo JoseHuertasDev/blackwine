@@ -17,14 +17,14 @@ Do **not** treat BlackWine like CrossOver, Whisky, Wineskin, or Apple Game Porti
 Always ground yourself in the live machine state before acting:
 
 ```sh
-blackwinectl explain all --json
-blackwinectl runtime --json
-blackwinectl system --json
+blackwine explain all --json
+blackwine runtime --json
+blackwine system --json
 ```
 
-(When connected via Desktop MCP instead of a shell, read `blackwine://architecture`, `blackwine://runtime`, `blackwine://system`, or call `bw_explain`, `bw_runtime`, `bw_system`.)
+(Both `blackwine` and `blackwinectl` invoke the exact same CLI; run `blackwine <command> --help` for flags and examples. When connected via Desktop MCP instead of a shell, read `blackwine://architecture`, `blackwine://runtime`, `blackwine://system`, or call `bw_explain`, `bw_runtime`, `bw_system`.)
 
-## Composable Primitives (`blackwinectl`)
+## Composable Primitives (`blackwine` / `blackwinectl`)
 
 Every command supports `--json` returning `{ "schema_version": 1, "ok": true, "data": ... }`. `BlackWine.app` reloads changes live — you do not need to close the GUI.
 
