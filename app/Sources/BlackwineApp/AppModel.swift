@@ -280,13 +280,16 @@ final class AppModel: ObservableObject {
     @Published var isCheckingUpdates: Bool = false
     @Published var availableAppUpdate: AppUpdateRelease? = nil
     @Published var appUpdateStatusMessage: String? = nil
+    @Published var cliStatus: AgentIntegrationInstaller.CLIStatus = AgentIntegrationInstaller.status()
 
     let library: AppLibrary
     let prefixManager: PrefixManager
+    let sessionStore: SessionStore
     let tracker: ProcessTracker
     let telemetryClient: TelemetryClient
     private let settingsStore: JSONFileStore<AppSettings>
     private var aotService: FEXAOTService!
+    private var storeChangeObserver: NSObjectProtocol?
 
     init() {
         let support = AppSettings.supportDirectory
@@ -302,6 +305,7 @@ final class AppModel: ObservableObject {
         self.macConditions = MacConditions.current(language: initialLanguage)
         self.library = AppLibrary(fileURL: support.appendingPathComponent("library.json"))
         self.prefixManager = PrefixManager(storageRoot: support)
+        self.sessionStore = SessionStore(supportDirectory: support)
         self.tracker = ProcessTracker(logsDirectory: support.appendingPathComponent("Logs", isDirectory: true))
         self.telemetryClient = TelemetryClient()
         self.apps = library.apps
@@ -314,6 +318,12 @@ final class AppModel: ObservableObject {
         let detectedRuntimeOnDisk = quickBackend.discoverRuntime(probeVersion: false)
         self.showOnboarding = loadedSettings.acceptedTermsVersion < TermsOfUse.currentVersion
             || (!loadedSettings.completedOnboarding && detectedRuntimeOnDisk == nil)
+
+        self.storeChangeObserver = StoreChangeNotifier.observe(supportDirectory: support) { [weak self] kind in
+            Task { @MainActor [weak self] in
+                self?.handleExternalStoreChange(kind)
+            }
+        }
 
         self.aotService = FEXAOTService(cacheDirectory: FEXAOTService.defaultCacheDirectory) { [weak self] newState in
             Task { @MainActor [weak self] in
@@ -544,6 +554,7 @@ final class AppModel: ObservableObject {
         refreshSystemChecks()
         do {
             try settingsStore.save(settings)
+            StoreChangeNotifier.post(.settings)
             refreshRuntime()
         } catch {
             alert = UserAlert(
@@ -551,6 +562,73 @@ final class AppModel: ObservableObject {
                 message: error.localizedDescription
             )
         }
+    }
+
+    private func handleExternalStoreChange(_ kind: StoreChangeKind) {
+        switch kind {
+        case .library:
+            apps = library.reload()
+            refreshStoreGames()
+        case .prefixes:
+            _ = prefixManager.reload()
+            refreshStoreGames()
+        case .settings:
+            let reloaded = settingsStore.load(default: settings)
+            if reloaded != settings {
+                settings = reloaded
+                L10n.setPreference(reloaded.language)
+                resolvedLanguage = L10n.current
+                refreshSystemChecks()
+                refreshRuntime()
+            }
+        case .sessions, .memory:
+            break
+        }
+    }
+
+    func refreshAgentStatus() {
+        cliStatus = AgentIntegrationInstaller.status()
+    }
+
+    func installCLITool() {
+        do {
+            let link = try AgentIntegrationInstaller.installCLISymlink()
+            refreshAgentStatus()
+            toastMessage = t(
+                en: "Installed CLI at \(link.path)",
+                es: "CLI instalada en \(link.path)"
+            )
+        } catch {
+            alert = UserAlert(
+                title: t(en: "Could not install blackwinectl", es: "No se pudo instalar blackwinectl"),
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    func openClaudeDesktopExtension() {
+        refreshAgentStatus()
+        guard let mcpbPath = cliStatus.bundledMCPBPath else {
+            alert = UserAlert(
+                title: t(en: "Extension not bundled in this dev build", es: "Extensión no incluida en esta build"),
+                message: t(
+                    en: "Use Copy MCP Config or build the app with scripts/build-app.sh to generate BlackWine.mcpb.",
+                    es: "Usá Copiar configuración MCP o compilá la app con scripts/build-app.sh para generar BlackWine.mcpb."
+                )
+            )
+            return
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: mcpbPath))
+    }
+
+    func copyMCPConfigToClipboard() {
+        let json = AgentIntegrationInstaller.mcpClientConfigJSON(mcpBinaryPath: cliStatus.bundledMCPPath)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(json, forType: .string)
+        toastMessage = t(
+            en: "MCP JSON config copied to clipboard",
+            es: "Configuración MCP JSON copiada al portapapeles"
+        )
     }
 
     func acceptTermsAndContinue() {
@@ -1435,6 +1513,7 @@ final class AppModel: ObservableObject {
 
         let backend = self.backend
         let tracker = self.tracker
+        let sessionStore = self.sessionStore
         let aotService: FEXAOTService = self.aotService
         let telemetryClient = self.telemetryClient
         let enableAOT = settings.enableFEXAOT
@@ -1442,14 +1521,21 @@ final class AppModel: ObservableObject {
         let customRuntimePath = settings.customRuntimePath?.path
         let appsSnapshot = self.apps
 
-        let metricsDir = AppSettings.cachesDirectory.appendingPathComponent("metrics", isDirectory: true)
-        let metricsURL = metricsDir.appendingPathComponent("\(UUID().uuidString).json")
+        let sessionID = SessionStore.makeSessionID(for: app.name)
+        let sessionPaths = sessionStore.artifactPaths(for: sessionID)
+        let metricsURL = URL(fileURLWithPath: sessionPaths.metricsPath)
+        let sessionLogURL = URL(fileURLWithPath: sessionPaths.logPath)
 
         Task.detached(priority: .userInitiated) { [weak self] in
             await aotService.cancelIfRunning()
             let monitor = SessionMonitor()
+            let sessionStartedAt = Date()
+            var recordedSession = false
             do {
-                try? FileManager.default.createDirectory(at: metricsDir, withIntermediateDirectories: true)
+                try? FileManager.default.createDirectory(
+                    at: URL(fileURLWithPath: sessionPaths.sessionDirectory, isDirectory: true),
+                    withIntermediateDirectories: true
+                )
                 let peArch = (try? PEInspector.inspect(app.executableURL).machine.rawValue) ?? "unknown"
 
                 try await backend.ensurePrefixReady(prefix, runtime: runtime) { cmd, stepName in
@@ -1495,16 +1581,45 @@ final class AppModel: ObservableObject {
                 selectedMode.apply(to: &cmd, app: app, extraFiles: extraFiles)
                 #endif
 
+                _ = try? sessionStore.beginSession(
+                    sessionID: sessionID,
+                    origin: .gui,
+                    app: app,
+                    peArch: peArch,
+                    prefix: prefix,
+                    runtime: runtime,
+                    command: directCmd,
+                    logLevel: logLevel,
+                    existingLogURL: sessionLogURL,
+                    startedAt: sessionStartedAt
+                )
+                recordedSession = true
+
                 let prefixPath = prefix.path.path
                 let sampler = Task.detached(priority: .utility) {
                     while !Task.isCancelled {
+                        let procs = PrefixProcessInspector.processes(inPrefix: prefixPath)
                         let ram = PrefixResourceSampler.currentResidentBytes(inPrefix: prefixPath)
                         let info = ProcessInfo.processInfo
+                        let onBattery = MacConditions.isRunningOnBattery()
                         monitor.recordSample(
                             ramBytes: ram,
                             thermal: info.thermalState,
                             lowPower: info.isLowPowerModeEnabled,
-                            onBattery: MacConditions.isRunningOnBattery()
+                            onBattery: onBattery
+                        )
+                        let interactive = procs.filter { !PrefixProcessInspector.isBackgroundService($0) }.map(\.programName)
+                        sessionStore.appendSample(
+                            SessionSample(
+                                elapsedSec: max(0, Date().timeIntervalSince(sessionStartedAt)),
+                                residentBytes: ram,
+                                thermalState: SessionTelemetryPayload.thermalStateName(info.thermalState),
+                                lowPowerMode: info.isLowPowerModeEnabled,
+                                onBattery: onBattery,
+                                processCount: procs.count,
+                                interactiveProcesses: interactive
+                            ),
+                            to: sessionID
                         )
                         try? await Task.sleep(for: .seconds(5))
                     }
@@ -1516,6 +1631,7 @@ final class AppModel: ObservableObject {
                     id: app.id,
                     name: app.name,
                     command: cmd,
+                    logFile: sessionLogURL,
                     onLine: { [weak self] line in
                         monitor.appendLog(line.text)
                         Task { @MainActor [weak self] in
@@ -1527,6 +1643,9 @@ final class AppModel: ObservableObject {
                         }
                     },
                     onSessionState: { [weak self] newState, requestedStop in
+                        if case .running(let pid) = newState, pid > 0 {
+                            sessionStore.updatePID(pid, for: sessionID)
+                        }
                         Task { @MainActor [weak self] in
                             guard let self else { return }
                             self.preparingApps.remove(app.id)
@@ -1549,7 +1668,6 @@ final class AppModel: ObservableObject {
                                 }
 
                                 let metrics = MullionMetricsSnapshot.load(from: metricsURL)
-                                try? FileManager.default.removeItem(at: metricsURL)
                                 let snap = monitor.snapshot()
                                 let (analysis, acceptedTerms) = await MainActor.run { [weak self] () -> (CrashAnalysis, Int) in
                                     let lang = self?.resolvedLanguage ?? .en
@@ -1583,6 +1701,23 @@ final class AppModel: ObservableObject {
                                     return (analysis, self.settings.acceptedTermsVersion)
                                 }
 
+                                _ = try? sessionStore.finishSession(
+                                    sessionID: sessionID,
+                                    launchState: newState,
+                                    stopRequested: requestedStop,
+                                    peakRamBytes: snap.peakRamBytes,
+                                    thermalPeak: snap.worstThermal,
+                                    lowPowerMode: snap.anyLowPower,
+                                    onBattery: snap.everOnBattery,
+                                    metrics: metrics,
+                                    signals: SessionRawSignals(
+                                        outcomeCategory: analysis.outcome.rawValue,
+                                        exceptionCode: analysis.exceptionCode,
+                                        missingModule: analysis.missingModule,
+                                        crashSignature: analysis.signatureHash
+                                    )
+                                )
+
                                 if acceptedTerms >= TermsOfUse.currentVersion {
                                     let payload = SessionTelemetryPayload.build(
                                         app: app,
@@ -1614,7 +1749,13 @@ final class AppModel: ObservableObject {
                 )
             } catch {
                 monitor.cancelSampler()
-                try? FileManager.default.removeItem(at: metricsURL)
+                if recordedSession {
+                    _ = try? sessionStore.finishSession(
+                        sessionID: sessionID,
+                        launchState: .failed(error.localizedDescription),
+                        stopRequested: false
+                    )
+                }
                 await MainActor.run { [weak self] in
                     guard let self else { return }
                     let failedState = LaunchState.failed(error.localizedDescription)

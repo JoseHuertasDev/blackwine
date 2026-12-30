@@ -360,6 +360,7 @@ public final class ProcessTracker: @unchecked Sendable {
         id: UUID,
         name: String,
         command: LaunchCommand,
+        logFile: URL? = nil,
         onLine: (@Sendable (LogLine) -> Void)? = nil,
         onSessionState: (@Sendable (LaunchState, Bool) -> Void)? = nil,
         onStateChange: (@Sendable (LaunchState) -> Void)? = nil
@@ -370,7 +371,7 @@ public final class ProcessTracker: @unchecked Sendable {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        let logURL = logsDirectory.appendingPathComponent("\(PrefixManager.slug(name))-\(formatter.string(from: Date())).log")
+        let logURL = logFile ?? logsDirectory.appendingPathComponent("\(PrefixManager.slug(name))-\(formatter.string(from: Date())).log")
         let session = LaunchSession(command: command, logFile: logURL)
         session.onLine = onLine
         session.onStateChange = { [weak session] state in

@@ -241,6 +241,99 @@ struct SettingsView: View {
                     .padding(20)
                 }
 
+                // AI Agents & CLI Integration
+                BWSurfaceCard {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack(alignment: .center, spacing: 12) {
+                            Image(systemName: "terminal")
+                                .font(.title3)
+                                .foregroundStyle(.white)
+                                .frame(width: 32, height: 32)
+                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(model.t(en: "AI Agents & CLI", es: "Agentes de IA y CLI"))
+                                    .font(BWTypography.headline)
+                                    .foregroundStyle(.white)
+                                Text(model.t(
+                                    en: "Expose BlackWine's architecture, library, sessions, and shared memory to Claude, Codex, Gemini, or terminal agents.",
+                                    es: "Disponibilizá la arquitectura, biblioteca, sesiones y memoria de BlackWine para Claude, Codex, Gemini o agentes de terminal."
+                                ))
+                                .font(BWTypography.subheadline)
+                                .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        HStack(spacing: 10) {
+                            Button(model.cliStatus.isInstalledOnPath
+                                ? model.t(en: "Reinstall blackwinectl", es: "Reinstalar blackwinectl")
+                                : model.t(en: "Install CLI (blackwinectl)", es: "Instalar CLI (blackwinectl)")
+                            ) {
+                                model.installCLITool()
+                            }
+                            .buttonStyle(BWPressButtonStyle(variant: .primary))
+
+                            Button(model.t(en: "Connect Claude Desktop", es: "Conectar Claude Desktop")) {
+                                model.openClaudeDesktopExtension()
+                            }
+                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
+
+                            Button(model.t(en: "Copy MCP JSON", es: "Copiar MCP JSON")) {
+                                model.copyMCPConfigToClipboard()
+                            }
+                            .buttonStyle(BWPressButtonStyle(variant: .secondary))
+                        }
+
+                        Text(model.cliStatus.isInstalledOnPath
+                            ? model.t(
+                                en: "CLI linked at \(model.cliStatus.installedSymlinkPath). Changes made by agents reload automatically while BlackWine is open.",
+                                es: "CLI enlazada en \(model.cliStatus.installedSymlinkPath). Los cambios de agentes se recargan solos con BlackWine abierta."
+                            )
+                            : model.t(
+                                en: "Installs a symlink at ~/.local/bin/blackwinectl (no administrator password needed).",
+                                es: "Instala un enlace simbólico en ~/.local/bin/blackwinectl (sin contraseña de administrador)."
+                            )
+                        )
+                        .font(BWTypography.caption)
+                        .foregroundStyle(.secondary)
+
+                        Divider().overlay(Color.white.opacity(0.08))
+
+                        settingToggle(
+                            title: model.t(
+                                en: "Allow Desktop MCP agents to run and modify apps",
+                                es: "Permitir que agentes MCP Desktop ejecuten y modifiquen apps"
+                            ),
+                            subtitle: model.t(
+                                en: "Off by default (read-only inspection). Turn on to let Claude Desktop launch games, edit settings, or write memory.",
+                                es: "Desactivado por defecto (solo lectura). Activalo para que Claude Desktop lance juegos, edite ajustes o guarde memoria."
+                            ),
+                            isOn: Binding(
+                                get: { model.settings.mcpAllowWrites },
+                                set: { model.settings.mcpAllowWrites = $0; model.saveSettings() }
+                            )
+                        )
+
+                        Divider().overlay(Color.white.opacity(0.08))
+
+                        settingToggle(
+                            title: model.t(
+                                en: "Redact personal paths in MCP logs",
+                                es: "Ocultar rutas personales en logs enviados por MCP"
+                            ),
+                            subtitle: model.t(
+                                en: "Replaces your macOS username and home path before returning session logs to Desktop AI clients.",
+                                es: "Reemplaza tu usuario y ruta de inicio de macOS antes de devolver logs a clientes de IA Desktop."
+                            ),
+                            isOn: Binding(
+                                get: { model.settings.mcpRedactLogs },
+                                set: { model.settings.mcpRedactLogs = $0; model.saveSettings() }
+                            )
+                        )
+                    }
+                    .padding(20)
+                }
+                .onAppear { model.refreshAgentStatus() }
+
                 // Technical & developer details: collapsed by default so normal users never see Wine/FEX/DXMT jargon.
                 BWSurfaceCard {
                     DisclosureGroup(

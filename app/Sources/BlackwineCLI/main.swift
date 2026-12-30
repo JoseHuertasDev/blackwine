@@ -6,161 +6,129 @@ import Foundation
 @main
 struct BlackwineCLI {
     static func main() async {
-        let support = AppSettings.supportDirectory
-        let settings = JSONFileStore<AppSettings>(fileURL: support.appendingPathComponent("settings.json"))
-            .load(default: AppSettings())
-        L10n.setPreference(settings.language)
+        let rawArgs = Array(CommandLine.arguments.dropFirst())
+        let jsonMode = rawArgs.contains("--json")
+        let ctx = CLIContext(json: jsonMode)
 
-        let args = Array(CommandLine.arguments.dropFirst())
-        guard let command = args.first else {
+        guard let command = rawArgs.first else {
             printUsage()
             exit(0)
         }
 
-        // Support shortcut invocation `blackwinectl --launch <UUID> [files...]`
+        let rest = Array(rawArgs.dropFirst())
+
+        // Backwards-compatible shortcut invocation `blackwinectl --launch <UUID> [files...]`
         if command == "--launch" || command == "launch" {
-            await runLaunch(args: Array(args.dropFirst()))
+            await ExecCommands.runLaunch(args: rest, ctx: ctx)
             return
         }
 
         switch command {
+        case "explain", "about":
+            ReadCommands.runExplain(args: rest, ctx: ctx)
+        case "runtime":
+            ReadCommands.runRuntime(args: rest, ctx: ctx, defaultProbe: false)
         case "status":
-            runStatus()
+            ReadCommands.runRuntime(args: rest, ctx: ctx, defaultProbe: true)
+        case "system":
+            ReadCommands.runSystem(ctx: ctx, exitOnBlocked: false)
         case "requirements":
-            runRequirements()
-        case "write-notices":
-            guard args.count >= 2 else {
-                fail(L10n.t(
-                    en: "Usage: blackwinectl write-notices <output.md> [--lang en|es]",
-                    es: "Uso: blackwinectl write-notices <salida.md> [--lang en|es]"
-                ))
-            }
-            runWriteNotices(args: Array(args.dropFirst()))
+            ReadCommands.runSystem(ctx: ctx, exitOnBlocked: true)
+        case "apps":
+            ReadCommands.runApps(args: rest, ctx: ctx)
+        case "stores":
+            ReadCommands.runStores(args: rest, ctx: ctx)
+        case "prefixes":
+            ReadCommands.runPrefixes(args: rest, ctx: ctx)
+        case "caches":
+            ReadCommands.runCaches(args: rest, ctx: ctx)
         case "inspect":
-            guard args.count >= 2 else {
-                fail(L10n.t(
-                    en: "Usage: blackwinectl inspect <file.exe|msi>",
-                    es: "Uso: blackwinectl inspect <archivo.exe|msi>"
-                ))
-            }
-            runInspect(path: args[1])
-        case "extract-icon":
-            guard args.count >= 3 else {
-                fail(L10n.t(
-                    en: "Usage: blackwinectl extract-icon <file.exe> <output.icns>",
-                    es: "Uso: blackwinectl extract-icon <archivo.exe> <salida.icns>"
-                ))
-            }
-            runExtractIcon(exePath: args[1], outPath: args[2])
+            ReadCommands.runInspect(args: rest, ctx: ctx)
+        case "ps":
+            ReadCommands.runPS(args: rest, ctx: ctx)
+        case "sessions":
+            SessionMemoryCommands.runSessions(args: rest, ctx: ctx)
+        case "logs":
+            SessionMemoryCommands.runLogs(args: rest, ctx: ctx)
+        case "metrics":
+            SessionMemoryCommands.runMetrics(args: rest, ctx: ctx)
+        case "memory":
+            SessionMemoryCommands.runMemory(args: rest, ctx: ctx)
         case "run":
-            guard args.count >= 2 else {
-                fail(L10n.t(
-                    en: "Usage: blackwinectl run <file.exe> [args...]",
-                    es: "Uso: blackwinectl run <archivo.exe> [args...]"
-                ))
-            }
-            await runDirect(exePath: args[1], extraArgs: Array(args.dropFirst(2)))
+            await ExecCommands.runDirect(args: rest, ctx: ctx)
+        case "wine":
+            await ExecCommands.runWineTool(args: rest, ctx: ctx)
+        case "stop":
+            ExecCommands.runStop(args: rest, ctx: ctx)
+        case "aot":
+            await ExecCommands.runAOT(args: rest, ctx: ctx, forceCompile: false)
         case "aot-compile":
-            await runAOT()
+            await ExecCommands.runAOT(args: rest, ctx: ctx, forceCompile: true)
+        case "agent":
+            ExecCommands.runAgent(args: rest, ctx: ctx)
+        case "write-notices":
+            runWriteNotices(args: rest, json: jsonMode)
+        case "extract-icon":
+            runExtractIcon(args: rest, json: jsonMode)
         case "-h", "--help", "help":
             printUsage()
         default:
-            fail(L10n.t(
-                en: "Unknown command: \(command)",
-                es: "Comando desconocido: \(command)"
-            ))
+            CLIOutput.fail("Unknown command: \(command). Run 'blackwinectl --help' for usage.", code: "unknown_command", json: jsonMode)
         }
     }
 
     private static func printUsage() {
-        print(L10n.t(
-            en: """
-            blackwinectl: Native ARM64 CLI for BlackWine (Wine 12 + FEX + DXMT Metal 4)
+        print("""
+        blackwinectl: Native ARM64 CLI for BlackWine (Wine 12+ ARM64/ARM64EC + FEX + Mullion/DXMT)
+        Add --json to any command for a versioned JSON envelope ({schema_version, ok, data|error}).
 
-            Usage:
-              blackwinectl status
-              blackwinectl requirements
-              blackwinectl write-notices <output.md> [--lang en|es]
-              blackwinectl inspect <file.exe|msi>
-              blackwinectl extract-icon <file.exe> <output.icns>
-              blackwinectl run <file.exe> [arguments...]
-              blackwinectl launch <app-uuid> [files...]
-              blackwinectl aot-compile
-            """,
-            es: """
-            blackwinectl: CLI nativo ARM64 de BlackWine (Wine 12 + FEX + DXMT Metal 4)
+        Architecture & System:
+          blackwinectl explain [all|overview|architecture|repos|paths|env|prefix|graphics|fex|limitations]
+          blackwinectl runtime [--probe]
+          blackwinectl status
+          blackwinectl system
+          blackwinectl requirements
 
-            Uso:
-              blackwinectl status
-              blackwinectl requirements
-              blackwinectl write-notices <salida.md> [--lang en|es]
-              blackwinectl inspect <archivo.exe|msi>
-              blackwinectl extract-icon <archivo.exe> <salida.icns>
-              blackwinectl run <archivo.exe> [argumentos...]
-              blackwinectl launch <app-uuid> [archivos...]
-              blackwinectl aot-compile
-            """
-        ))
+        Installed Ecosystem:
+          blackwinectl apps <list|get|add|update|remove> ...
+          blackwinectl stores scan
+          blackwinectl prefixes <list|inspect> [id|name|shared]
+          blackwinectl caches status
+          blackwinectl inspect <file.exe|msi>
+          blackwinectl ps [--prefix <id|name|shared|all>]
+
+        Sessions, Logs & Metrics:
+          blackwinectl sessions <list|get|diff|annotate|delete> ...
+          blackwinectl logs <session-id|latest> [--tail N] [--grep PAT] [--redact]
+          blackwinectl metrics <session-id|latest> [--samples]
+
+        Shared Agent Memory:
+          blackwinectl memory <list|search|get|add|update|delete|context> ...
+
+        Execution & Control:
+          blackwinectl launch <app-id|name> [--dry-run] [--detach] [--env K=V] [--arg ...] [files...]
+          blackwinectl run <file.exe|msi> [--prefix <id|shared>] [--cwd <dir>] [--env K=V] [--detach] [-- args...]
+          blackwinectl wine [--prefix <id|shared>] [--env K=V] [--detach] <tool> [args...]
+          blackwinectl stop [<session-id>|--app <id|name>|--prefix <id|shared>] [--force]
+          blackwinectl aot [status|compile]
+
+        Utilities & Agent Integration:
+          blackwinectl agent <status|install-cli|mcp-config>
+          blackwinectl write-notices <output.md> [--lang en|es]
+          blackwinectl extract-icon <file.exe> <output.icns>
+        """)
     }
 
-    private static func runStatus() {
-        let backend = WineBackend()
-        guard let rt = backend.discoverRuntime(probeVersion: false) else {
-            print(L10n.t(en: "BlackWine ARM64 Runtime: NOT FOUND", es: "Runtime ARM64 de BlackWine: NO ENCONTRADO"))
-            exit(1)
+    private static func runWriteNotices(args: [String], json: Bool) {
+        guard let outPath = args.first else {
+            CLIOutput.fail("Usage: blackwinectl write-notices <output.md> [--lang en|es]", code: "usage", json: json)
         }
-        let probe = WineBackend.probeLoaderEntitlements(rt.wineBinary)
-        print("BlackWine Runtime: \(rt.root.path) (\(rt.source.displayName))")
-        print("Architectures: \(rt.architectures.map(\.rawValue).joined(separator: ", ")) (0% Rosetta)")
-        print("Loader macOS 27: \(probe.summary)")
-        print("FEX ARM64EC: \(rt.hasFEXArm64EC ? "yes" : "no") | FEX WoW64: \(rt.hasFEXWoW64 ? "yes" : "no") | FEXOfflineCompiler: \(rt.hasFEXOfflineCompiler ? "yes" : "no")")
-        print("DXMT: \(rt.hasDXMT ? "yes" : "no") | D3D12: \(rt.hasDXMTD3D12 ? "yes" : "no") | Metal 4: \(rt.hasMetal4 ? "yes" : "no") | WineMetalGL: \(rt.hasWineMetalGL ? "yes" : "no")")
-        print("MSync: \(rt.hasMSync ? "yes" : "no") | GnuTLS: \(rt.hasGnuTLS ? "yes" : "no")")
-    }
-
-    private static func runRequirements() {
-        let report = SystemRequirements.current()
-        let diskString = String(format: "%.1f GB", report.freeDiskGB)
-        print(L10n.t(
-            en: "BlackWine System Requirements: \(report.chipName), \(report.ramGB) GB RAM, macOS \(report.macOSVersion), \(diskString) free",
-            es: "Requisitos del sistema BlackWine: \(report.chipName), \(report.ramGB) GB RAM, macOS \(report.macOSVersion), \(diskString) libres"
-        ))
-        for item in report.items {
-            let tag: String
-            switch item.status {
-            case .ok: tag = "[OK]"
-            case .warning: tag = "[WARN]"
-            case .blocked: tag = "[BLOCKED]"
-            }
-            print("  \(tag) \(item.title): \(item.detail)")
-        }
-        if report.isBlocked {
-            print(L10n.t(
-                en: "Summary: Blocked - one or more minimum requirements are not met.",
-                es: "Resumen: Bloqueado - no se cumplen uno o más requisitos mínimos."
-            ))
-            exit(1)
-        } else if report.hasWarnings {
-            print(L10n.t(
-                en: "Summary: Ready with warnings (16 GB RAM recommended for modern games).",
-                es: "Resumen: Compatible con advertencias (se recomiendan 16 GB de RAM para juegos modernos)."
-            ))
-        } else {
-            print(L10n.t(
-                en: "Summary: Ready - all BlackWine requirements satisfied.",
-                es: "Resumen: Listo - todos los requisitos de BlackWine cumplidos."
-            ))
-        }
-    }
-
-    private static func runWriteNotices(args: [String]) {
-        let outPath = args[0]
         var overrideLanguage: ResolvedLanguage?
         if args.count >= 3 && args[1] == "--lang" {
             switch args[2].lowercased() {
             case "en": overrideLanguage = .en
             case "es": overrideLanguage = .es
-            default: fail("Unsupported language '\(args[2])' (expected en or es).")
+            default: CLIOutput.fail("Unsupported language '\(args[2])' (expected en or es).", code: "invalid_argument", json: json)
             }
         }
         let markdown = overrideLanguage.map { OpenSourceNotices.localizedNoticeMarkdown(language: $0) }
@@ -169,129 +137,27 @@ struct BlackwineCLI {
         do {
             try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(markdown.utf8).write(to: outURL, options: .atomic)
-            print("BlackWine open-source notices written to \(outURL.path)")
-        } catch {
-            fail(error.localizedDescription)
-        }
-    }
-
-    private static func runInspect(path: String) {
-        let url = URL(fileURLWithPath: path)
-        let analysis = WindowsEntryClassifier.classify(url)
-        print("File: \(url.lastPathComponent)")
-        print("Kind: \(analysis.kind.rawValue) (\(analysis.reason))")
-        print("Suggested name: \(analysis.suggestedName)")
-        if let pe = analysis.peInfo {
-            print("PE: \(pe.machine.rawValue) · \(pe.subsystem.rawValue) · DLL=\(pe.isDLL) · supported=\(pe.machine.isSupportedByBlackwine)")
-        }
-        if url.pathExtension.lowercased() == "exe" {
-            if let icon = try? PEIconExtractor.extract(from: url) {
-                print("PE icon: yes (\(icon.width)x\(icon.height), icns \(icon.icnsData.count) bytes)")
-            } else {
-                print("PE icon: unavailable")
+            CLIOutput.emit(["output_path": outURL.path], json: json) {
+                "BlackWine open-source notices written to \(outURL.path)"
             }
+        } catch {
+            CLIOutput.fail(error.localizedDescription, code: "io_error", json: json)
         }
     }
 
-    private static func runExtractIcon(exePath: String, outPath: String) {
-        let exe = URL(fileURLWithPath: exePath)
-        let out = URL(fileURLWithPath: outPath)
+    private static func runExtractIcon(args: [String], json: Bool) {
+        guard args.count >= 2 else {
+            CLIOutput.fail("Usage: blackwinectl extract-icon <file.exe> <output.icns>", code: "usage", json: json)
+        }
+        let exe = URL(fileURLWithPath: args[0])
+        let out = URL(fileURLWithPath: args[1])
         do {
             let icon = try PEIconExtractor.writeICNS(from: exe, to: out)
-            print("Extracted icon (\(icon.width)x\(icon.height)) -> \(out.path) (\(icon.icnsData.count) bytes)")
-        } catch {
-            fail(error.localizedDescription)
-        }
-    }
-
-    private static func runLaunch(args: [String]) async {
-        guard let rawID = args.first, let appID = UUID(uuidString: rawID) else {
-            fail("Usage: blackwinectl launch <app-uuid> [files...]")
-        }
-        let extraFiles = args.dropFirst().map { URL(fileURLWithPath: $0) }
-        let support = AppSettings.supportDirectory
-        let settings = JSONFileStore<AppSettings>(fileURL: support.appendingPathComponent("settings.json")).load(default: AppSettings())
-        let library = AppLibrary(fileURL: support.appendingPathComponent("library.json"))
-        let prefixManager = PrefixManager(storageRoot: support)
-        let backend = WineBackend(customRuntimeRoot: settings.customRuntimePath, enableFEXAOT: settings.enableFEXAOT)
-
-        guard let app = library.app(id: appID) else { fail("No application found with ID \(appID.uuidString).") }
-        guard let runtime = backend.discoverRuntime(probeVersion: false) else { fail("BlackWine ARM64 runtime not found.") }
-        if let shortcut = app.steamShortcut {
-            do {
-                exit(try shortcut.launchHeadless(library: library, prefixes: prefixManager, backend: backend,
-                                                 runtime: runtime, logLevel: settings.logLevel, extraFiles: extraFiles))
-            } catch { fail(error.localizedDescription) }
-        }
-        guard let prefix = try? prefixManager.launchPrefix(for: app, runtimeID: runtime.id) else {
-            fail("Could not resolve application environment.")
-        }
-
-        do {
-            try await backend.ensurePrefixReady(prefix, runtime: runtime)
-            PrefixManager.ensureFontSmoothingDefaults(in: prefix)
-            let cmd = try backend.launchCommand(for: app, extraFileArguments: extraFiles, prefix: prefix, runtime: runtime, logLevel: settings.logLevel)
-            let session = LaunchSession(command: cmd)
-            try session.start()
-            let state = await session.waitForExit()
-
-            backend.cleanupOrphanedPrefixProcessesIfIdle(prefix: prefix, runtime: runtime)
-
-            if settings.enableFEXAOT {
-                let aot = FEXAOTService()
-                await aot.runNow(prefix: prefix, runtime: runtime, targetExecutable: app.executableURL)
+            CLIOutput.emit(["output_path": out.path, "width": "\(icon.width)", "height": "\(icon.height)"], json: json) {
+                "Extracted icon (\(icon.width)x\(icon.height)) -> \(out.path) (\(icon.icnsData.count) bytes)"
             }
-            if case .exited(let code) = state { exit(code) }
         } catch {
-            fail(error.localizedDescription)
+            CLIOutput.fail(error.localizedDescription, code: "icon_error", json: json)
         }
-    }
-
-    private static func runDirect(exePath: String, extraArgs: [String]) async {
-        let exe = URL(fileURLWithPath: exePath)
-        let backend = WineBackend()
-        let prefixManager = PrefixManager()
-        guard let runtime = backend.discoverRuntime(probeVersion: false) else { fail("BlackWine ARM64 runtime not found.") }
-        do {
-            let prefix = try prefixManager.sharedWindowsPrefix(runtimeID: runtime.id)
-            try await backend.ensurePrefixReady(prefix, runtime: runtime)
-            let temp = WindowsApp(
-                name: WindowsEntryClassifier.suggestedName(for: exe),
-                folder: exe.deletingLastPathComponent(),
-                executableRelativePath: exe.lastPathComponent,
-                prefixID: prefix.id,
-                arguments: extraArgs
-            )
-            PrefixManager.ensureFontSmoothingDefaults(in: prefix)
-            let cmd = try backend.launchCommand(for: temp, prefix: prefix, runtime: runtime)
-            let session = LaunchSession(command: cmd)
-            session.onLine = { line in
-                if line.stream != .blackwine { print(line.text) }
-            }
-            try session.start()
-            let state = await session.waitForExit()
-            if case .exited(let code) = state { exit(code) }
-        } catch {
-            fail(error.localizedDescription)
-        }
-    }
-
-    private static func runAOT() async {
-        let backend = WineBackend()
-        let prefixManager = PrefixManager()
-        guard let runtime = backend.discoverRuntime(probeVersion: false) else { fail("BlackWine ARM64 runtime not found.") }
-        guard let prefix = prefixManager.allPrefixes.first(where: { $0.isInitialized() }) else {
-            print("No initialized BlackWine environments yet.")
-            return
-        }
-        let service = FEXAOTService()
-        await service.runNow(prefix: prefix, runtime: runtime)
-        let stats = service.cacheStats()
-        print("FEX AOT state: \(await service.state) · compiled=\(stats.compiledCaches) pending=\(stats.pendingCodeMaps)")
-    }
-
-    private static func fail(_ message: String) -> Never {
-        FileHandle.standardError.write(Data("error: \(message)\n".utf8))
-        exit(1)
     }
 }

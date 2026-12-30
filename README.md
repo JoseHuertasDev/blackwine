@@ -112,6 +112,7 @@ BlackWine is free and open source under GPL-3.0, with all features available in 
 | Looking for… | Read |
 | --- | --- |
 | Repository map | [Tools and directories](tools/README.md#estructura) |
+| AI agent guide (`blackwinectl` + MCP) | [BlackWine Agent Skill](skills/blackwine/SKILL.md) |
 | Release notes and downloads | [BlackWine releases](https://github.com/JoseHuertasDev/blackwine/releases) |
 | Open-source attribution & notices | [app/NOTICE.md](app/NOTICE.md) |
 | Pinned commits & forks | [sources.lock](sources.lock) |

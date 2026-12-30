@@ -505,24 +505,37 @@ public struct WineBackend: Sendable {
         )
     }
 
-    public func launchCommand(
+    /// Pure, side-effect-free launch resolution used by both `launchCommand(...)` and
+    /// `blackwinectl launch --dry-run`. Does not copy DLLs or mutate `dosdevices/`.
+    public struct LaunchPlan: Equatable, Sendable {
+        public var command: LaunchCommand
+        public var peArchitecture: String
+        public var prefixPath: String
+        public var prefixInitialized: Bool
+        public var hostSilicon: AppleSiliconGeneration
+        public var runtimeRoot: String
+    }
+
+    public func resolveLaunchPlan(
         for app: WindowsApp,
         extraFileArguments: [URL] = [],
         prefix: WinePrefix,
         runtime: WineRuntime,
         logLevel: LogLevel = .standard,
         metricsOutputURL: URL? = nil,
-        hostPID: Int32? = nil
-    ) throws -> LaunchCommand {
+        hostPID: Int32? = nil,
+        requireInitializedPrefix: Bool = true
+    ) throws -> LaunchPlan {
         // A linked game must be handed to Steam before entering this direct path.
         guard app.steamShortcut == nil else { throw SteamShortcut.Issue.unavailable }
         guard runtime.isNativeArm64 else { throw BlackwineError.runtimeNotArm64(path: runtime.wineBinary.path) }
         guard FileManager.default.isExecutableFile(atPath: runtime.wineBinary.path) else {
             throw BlackwineError.runtimeUnavailable("No se encontró \(runtime.wineBinary.path).")
         }
-        guard prefix.isInitialized() else { throw BlackwineError.prefixNotInitialized(name: prefix.name) }
-        Self.syncCoreRuntimeDLLs(into: prefix, from: runtime)
-        PrefixManager.syncExternalVolumes(in: prefix)
+        let initialized = prefix.isInitialized()
+        if requireInitializedPrefix {
+            guard initialized else { throw BlackwineError.prefixNotInitialized(name: prefix.name) }
+        }
 
         let exe = app.executableURL
         guard FileManager.default.fileExists(atPath: exe.path) else {
@@ -689,7 +702,7 @@ public struct WineBackend: Sendable {
         // Windows executable via ntdll's spawn_loader() with 4 KiB pages (posix_spawnattr_set_4k_page_size_np).
         // Running the target directly in the initial 16 KiB wine.app process fails on PE binaries
         // with 4 KiB IMAGE_SCN_MEM_SHARED|IMAGE_SCN_MEM_WRITE sections (e.g. Spider-Man Remastered).
-        return LaunchCommand(
+        let command = LaunchCommand(
             executable: runtime.wineBinary,
             arguments: ["start", "/wait", "/unix", exe.path] + compat.arguments,
             environment: env,
@@ -697,6 +710,38 @@ public struct WineBackend: Sendable {
             waitsForChildProcesses: compat.waitsForChildProcesses,
             notes: notes
         )
+        return LaunchPlan(
+            command: command,
+            peArchitecture: pe.machine.rawValue,
+            prefixPath: prefix.path.path,
+            prefixInitialized: initialized,
+            hostSilicon: hostSilicon,
+            runtimeRoot: runtime.root.path
+        )
+    }
+
+    public func launchCommand(
+        for app: WindowsApp,
+        extraFileArguments: [URL] = [],
+        prefix: WinePrefix,
+        runtime: WineRuntime,
+        logLevel: LogLevel = .standard,
+        metricsOutputURL: URL? = nil,
+        hostPID: Int32? = nil
+    ) throws -> LaunchCommand {
+        let plan = try resolveLaunchPlan(
+            for: app,
+            extraFileArguments: extraFileArguments,
+            prefix: prefix,
+            runtime: runtime,
+            logLevel: logLevel,
+            metricsOutputURL: metricsOutputURL,
+            hostPID: hostPID,
+            requireInitializedPrefix: true
+        )
+        Self.syncCoreRuntimeDLLs(into: prefix, from: runtime)
+        PrefixManager.syncExternalVolumes(in: prefix)
+        return plan.command
     }
 
     /// The `.lnk` working directory when it still exists, otherwise the executable's folder

@@ -24,31 +24,53 @@ public final class AppLibrary: @unchecked Sendable {
         lock.withLock { _apps.first { $0.id == id } }
     }
 
+    @discardableResult
+    public func reload() -> [WindowsApp] {
+        lock.withLock {
+            _apps = store.load(default: Document()).apps
+            return _apps
+        }
+    }
+
     public func add(_ app: WindowsApp) throws {
         try lock.withLock {
-            try commit(_apps + [app])
+            try mutateAcrossProcesses { current in
+                current.append(app)
+            }
         }
     }
 
     public func update(_ app: WindowsApp) throws {
         try lock.withLock {
-            guard let idx = _apps.firstIndex(where: { $0.id == app.id }) else { return }
-            var next = _apps
-            next[idx] = app
-            try commit(next)
+            try mutateAcrossProcesses { current in
+                guard let idx = current.firstIndex(where: { $0.id == app.id }) else { return }
+                current[idx] = app
+            }
         }
     }
 
     public func remove(id: UUID) throws {
         try lock.withLock {
-            try commit(_apps.filter { $0.id != id })
+            try mutateAcrossProcesses { current in
+                current.removeAll { $0.id == id }
+            }
         }
     }
 
-    // Called under lock. A failed write must leave the last saved list visible to readers and retries.
-    private func commit(_ next: [WindowsApp]) throws {
-        try store.save(Document(apps: next))
-        _apps = next
+    // Called under lock. Re-reads disk under a cross-process file lock so concurrent CLI/GUI
+    // writes never clobber each other, and preserves the last saved list on write failure.
+    private func mutateAcrossProcesses(_ mutate: (inout [WindowsApp]) throws -> Void) throws {
+        let supportDir = store.fileURL.deletingLastPathComponent()
+        let saved: [WindowsApp] = try CoordinatedFileLock.withExclusiveLock(on: store.fileURL) {
+            var current = FileManager.default.fileExists(atPath: store.fileURL.path)
+                ? store.load(default: Document(apps: _apps)).apps
+                : _apps
+            try mutate(&current)
+            try store.save(Document(apps: current))
+            return current
+        }
+        _apps = saved
+        StoreChangeNotifier.post(.library, supportDirectory: supportDir)
     }
 }
 

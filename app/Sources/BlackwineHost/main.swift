@@ -219,21 +219,24 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
                 PrefixManager.ensureFontSmoothingDefaults(in: prefix)
             }
 
+            let sessionStore = SessionStore(supportDirectory: support)
+            let hostSessionID: String?
             let metricsURL: URL
-            let ownsMetricsFile: Bool
+            let hostLogURL: URL?
             if let managedMetricsPath, !managedMetricsPath.isEmpty {
+                hostSessionID = nil
                 metricsURL = URL(fileURLWithPath: managedMetricsPath)
-                ownsMetricsFile = false
+                hostLogURL = nil
             } else {
-                let metricsDir = AppSettings.cachesDirectory.appendingPathComponent("metrics", isDirectory: true)
-                try? FileManager.default.createDirectory(at: metricsDir, withIntermediateDirectories: true)
-                metricsURL = metricsDir.appendingPathComponent("\(UUID().uuidString).json")
-                ownsMetricsFile = true
-            }
-            defer {
-                if ownsMetricsFile {
-                    try? FileManager.default.removeItem(at: metricsURL)
-                }
+                let id = SessionStore.makeSessionID(for: app.name)
+                let paths = sessionStore.artifactPaths(for: id)
+                try? FileManager.default.createDirectory(
+                    at: URL(fileURLWithPath: paths.sessionDirectory, isDirectory: true),
+                    withIntermediateDirectories: true
+                )
+                hostSessionID = id
+                metricsURL = URL(fileURLWithPath: paths.metricsPath)
+                hostLogURL = URL(fileURLWithPath: paths.logPath)
             }
 
             guard let cmd = try? backend.launchCommand(
@@ -253,8 +256,24 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
 
             let startedAt = Date()
             let peArch = (try? PEInspector.inspect(app.executableURL).machine.rawValue) ?? "unknown"
+            if let hostSessionID {
+                _ = try? sessionStore.beginSession(
+                    sessionID: hostSessionID,
+                    origin: .hostShortcut,
+                    app: app,
+                    peArch: peArch,
+                    prefix: prefix,
+                    runtime: runtime,
+                    command: cmd,
+                    logLevel: settings.logLevel,
+                    pid: hostPID,
+                    existingLogURL: hostLogURL,
+                    startedAt: startedAt
+                )
+            }
+
             let logBuffer = HostLogBuffer()
-            let session = LaunchSession(command: cmd)
+            let session = LaunchSession(command: cmd, logFile: hostLogURL)
             session.onLine = { line in
                 if isManaged {
                     let data = Data((line.text + "\n").utf8)
@@ -274,10 +293,41 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
             do {
                 try session.start()
             } catch {
+                if let hostSessionID {
+                    _ = try? sessionStore.finishSession(
+                        sessionID: hostSessionID,
+                        launchState: .failed(error.localizedDescription),
+                        stopRequested: false
+                    )
+                }
                 await MainActor.run {
                     self.finishAndQuit(code: 1)
                 }
                 return
+            }
+
+            let sampleTask: Task<Void, Never>? = hostSessionID.map { id in
+                let prefixPath = prefix.path.path
+                return Task.detached(priority: .utility) {
+                    while !Task.isCancelled {
+                        let procs = PrefixProcessInspector.processes(inPrefix: prefixPath)
+                        let ram = PrefixResourceSampler.currentResidentBytes(inPrefix: prefixPath)
+                        let info = ProcessInfo.processInfo
+                        sessionStore.appendSample(
+                            SessionSample(
+                                elapsedSec: max(0, Date().timeIntervalSince(startedAt)),
+                                residentBytes: ram,
+                                thermalState: SessionTelemetryPayload.thermalStateName(info.thermalState),
+                                lowPowerMode: info.isLowPowerModeEnabled,
+                                onBattery: MacConditions.isRunningOnBattery(),
+                                processCount: procs.count,
+                                interactiveProcesses: procs.filter { !PrefixProcessInspector.isBackgroundService($0) }.map(\.programName)
+                            ),
+                            to: id
+                        )
+                        try? await Task.sleep(for: .seconds(5))
+                    }
+                }
             }
 
             let clientWatch = Task {
@@ -290,20 +340,41 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
             }
             let finalState = await session.waitForExit()
             clientWatch.cancel()
+            sampleTask?.cancel()
             let peakRam = PrefixResourceSampler.currentResidentBytes(inPrefix: prefix.path.path)
 
             if !isManaged {
                 backend.cleanupOrphanedPrefixProcessesIfIdle(prefix: prefix, runtime: runtime)
 
+                let metrics = MullionMetricsSnapshot.load(from: metricsURL)
+                let analysis = CrashAnalyzer.analyze(
+                    logText: logBuffer.joined(),
+                    launchState: finalState,
+                    stopWasRequested: session.stopWasRequested,
+                    language: L10n.current
+                )
+                let info = ProcessInfo.processInfo
+                if let hostSessionID {
+                    _ = try? sessionStore.finishSession(
+                        sessionID: hostSessionID,
+                        launchState: finalState,
+                        stopRequested: session.stopWasRequested,
+                        peakRamBytes: peakRam,
+                        thermalPeak: info.thermalState,
+                        lowPowerMode: info.isLowPowerModeEnabled,
+                        onBattery: MacConditions.isRunningOnBattery(),
+                        metrics: metrics,
+                        signals: SessionRawSignals(
+                            outcomeCategory: analysis.outcome.rawValue,
+                            exceptionCode: analysis.exceptionCode,
+                            missingModule: analysis.missingModule,
+                            crashSignature: analysis.signatureHash
+                        )
+                    )
+                }
+
                 if settings.acceptedTermsVersion >= TermsOfUse.currentVersion,
                    TelemetryClient.configuredEndpoint() != nil {
-                    let metrics = MullionMetricsSnapshot.load(from: metricsURL)
-                    let analysis = CrashAnalyzer.analyze(
-                        logText: logBuffer.joined(),
-                        launchState: finalState,
-                        language: L10n.current
-                    )
-                    let info = ProcessInfo.processInfo
                     let payload = SessionTelemetryPayload.build(
                         app: app,
                         peArch: peArch,
