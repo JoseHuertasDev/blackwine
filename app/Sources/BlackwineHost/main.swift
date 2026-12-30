@@ -323,6 +323,7 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
             }
 
             let logBuffer = HostLogBuffer()
+            let standardErrorLock = NSLock()
             let session = LaunchSession(command: cmd, logFile: hostLogURL)
             session.onLines = { lines in
                 if isManaged {
@@ -342,7 +343,10 @@ private final class BlackwineHostDelegate: NSObject, NSApplicationDelegate {
                         try? FileHandle.standardOutput.write(contentsOf: Data(stdoutText.utf8))
                     }
                     if !stderrText.isEmpty {
-                        try? FileHandle.standardError.write(contentsOf: Data(stderrText.utf8))
+                        let stderrData = Data(stderrText.utf8)
+                        standardErrorLock.withLock {
+                            try? FileHandle.standardError.write(contentsOf: stderrData)
+                        }
                     }
                 } else {
                     logBuffer.append(contentsOf: lines.map(\.text))
