@@ -16,11 +16,19 @@ struct SteamLaunchChoice: View {
                 current.kind == .game && !model.steamClients.isEmpty) {
             Button { showing = true } label: {
                 HStack {
-                    Text(model.t(en: "Launch with", es: "Abrir con")).foregroundStyle(.secondary)
-                    Spacer()
-                    Text(current.steamShortcut.map { "Steam · \($0.name)" }
-                         ?? model.t(en: "BlackWine · Use Steam…", es: "BlackWine · Usar Steam…"))
-                        .lineLimit(1).truncationMode(.middle)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(model.t(en: "Launch with", es: "Abrir con"))
+                            .font(BWTypography.caption)
+                            .foregroundStyle(.secondary)
+                        Text(current.steamShortcut.map { "Steam · \($0.name)" } ?? "BlackWine")
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 4)
+                    Text(current.steamShortcut == nil
+                         ? model.t(en: "Use Steam…", es: "Usar Steam…")
+                         : model.t(en: "Change…", es: "Cambiar…"))
+                        .fixedSize()
                     Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
                 }.font(.callout).contentShape(Rectangle())
             }

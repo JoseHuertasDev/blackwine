@@ -164,7 +164,7 @@ struct AppDetailView: View {
                             includeEnvironment = false
                             confirmUninstall = true
                         }
-                        .buttonStyle(BWPressButtonStyle(variant: .secondary, fillsWidth: true))
+                        .buttonStyle(BWPressButtonStyle(variant: .subtle))
                         .disabled(state.isRunning || sendingShortcut || model.isInstalling)
                     }
                 }
@@ -278,12 +278,6 @@ struct AppDetailView: View {
                     .accessibilityLabel(model.t(en: "Dismiss", es: "Cerrar"))
                 }
 
-                Button(model.t(en: "Copy diagnosis", es: "Copiar diagnóstico")) {
-                    NSPasteboard.general.clearContents()
-                    if NSPasteboard.general.setString([crash.title, crash.detail, crash.suggestion].joined(separator: "\n"), forType: .string) {
-                        model.showToast(model.t(en: "Diagnosis copied", es: "Diagnóstico copiado"))
-                    }
-                }
                 if !crash.suggestion.isEmpty {
                     Text(crash.suggestion)
                         .font(BWTypography.caption)
@@ -292,6 +286,15 @@ struct AppDetailView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.leading, 22)
                 }
+
+                Button(model.t(en: "Copy diagnosis", es: "Copiar diagnóstico")) {
+                    NSPasteboard.general.clearContents()
+                    if NSPasteboard.general.setString([crash.title, crash.detail, crash.suggestion].joined(separator: "\n"), forType: .string) {
+                        model.showToast(model.t(en: "Diagnosis copied", es: "Diagnóstico copiado"))
+                    }
+                }
+                .buttonStyle(.link)
+                .padding(.leading, 22)
             }
             .padding(10)
         }
@@ -310,27 +313,27 @@ struct AppDetailView: View {
 
     private var showcaseHeader: some View {
         VStack(spacing: 14) {
-            ZStack {
-                if !reduceTransparency, let img = BWIconImageCache.image(for: app.iconPNGPath) {
-                    Image(nsImage: img)
-                        .resizable()
-                        .aspectRatio(contentMode: .fill)
-                        .frame(width: 120, height: 120)
-                        .blur(radius: 30)
-                        .opacity(0.32)
-                }
-                AppIconThumbnail(pngPath: app.iconPNGPath, size: 84, name: app.name)
-                    .shadow(color: .black.opacity(0.55), radius: 14, y: 6)
-            }
-
-            VStack(spacing: 6) {
+            HStack(spacing: 12) {
+                AppIconThumbnail(pngPath: app.iconPNGPath, size: 48, name: app.name)
+                    .accessibilityHidden(true)
                 Text(app.name)
                     .font(BWTypography.title)
                     .tracking(BWTypography.titleTracking)
                     .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                    .lineLimit(3)
+                    .help(app.name)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                Button { model.selectedAppID = nil } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(BWIconCircleButtonStyle(size: 28))
+                .help(model.t(en: "Close details", es: "Cerrar detalles"))
+                .accessibilityLabel(model.t(en: "Close details", es: "Cerrar detalles"))
+            }
 
+            Group {
                 if model.preparingApps.contains(app.id) {
                     ProgressView(model.t(en: "Preparing…", es: "Preparando…")).controlSize(.small)
                 } else if let phase = model.steamOpenings[app.id] {

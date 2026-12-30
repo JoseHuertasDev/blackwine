@@ -8,6 +8,8 @@ struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private enum AgentClient { case claude, terminal, other }
+    private enum Destination { case engine, assistants, about }
+    @State private var position = ScrollPosition(idType: Destination.self)
     @State private var agentClient: AgentClient = .claude
     @State private var showDeveloperDetails = false
 
@@ -26,12 +28,19 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Text(model.t(en: "Settings", es: "Ajustes"))
-                    .font(BWTypography.display)
-                    .tracking(BWTypography.displayTracking)
-                    .foregroundStyle(.white)
+                HStack(spacing: 16) {
+                    Text(model.t(en: "Settings", es: "Ajustes"))
+                        .font(BWTypography.display)
+                        .tracking(BWTypography.displayTracking)
+                        .foregroundStyle(.white)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    sectionLink(model.t(en: "Engine", es: "Motor"), .engine)
+                    sectionLink(model.t(en: "AI assistants", es: "Asistentes de IA"), .assistants)
+                    sectionLink(model.t(en: "About", es: "Acerca de"), .about)
+                }
 
-                if !model.isSystemReady { readiness }
+                if !model.isSystemReady { readiness.id(Destination.engine) }
 
                 // Calm, plain-language consumer preferences
                 BWSurfaceCard {
@@ -81,10 +90,12 @@ struct SettingsView: View {
                             }
                             .pickerStyle(.segmented)
                             .labelsHidden()
-                            Text(model.t(en: "Adjust existing titles in their details under Advanced options.",
-                                         es: "Para cambiar uno que ya agregaste, usá Opciones avanzadas en su ficha."))
-                                .font(.callout).foregroundStyle(.secondary)
                             Text(model.settings.defaultProfile.localizedSubtitle(language: model.resolvedLanguage))
+                                .font(BWTypography.subheadline)
+                                .contentTransition(.opacity)
+                                .animation(reduceMotion ? nil : BWMotion.hoverSpring, value: model.settings.defaultProfile)
+                            Text(model.t(en: "For existing titles, open Advanced options in the Library.",
+                                         es: "Para los que ya tenés, abrí Opciones avanzadas en su ficha."))
                                 .font(BWTypography.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -151,9 +162,9 @@ struct SettingsView: View {
                     .padding(20)
                 }
 
-                if model.isSystemReady { readiness }
+                if model.isSystemReady { readiness.id(Destination.engine) }
 
-                agentSettings
+                agentSettings.id(Destination.assistants)
 
                 // About BlackWine, Support, Guides & Updates
                 BWSurfaceCard {
@@ -244,6 +255,7 @@ struct SettingsView: View {
                     }
                     .padding(20)
                 }
+                .id(Destination.about)
 
                 // Technical & developer details: collapsed by default so normal users never see Wine/FEX/DXMT jargon.
                 BWSurfaceCard {
@@ -313,14 +325,25 @@ struct SettingsView: View {
                     .padding(20)
                 }
             }
+            .scrollTargetLayout()
             .padding(24)
             .frame(maxWidth: 660, alignment: .leading)
         }
+        .scrollPosition($position)
         .scrollContentBackground(.hidden)
         .animation(BWMotion.ui(reduceMotion: reduceMotion), value: showDeveloperDetails)
         .onAppear {
             model.refreshSystemChecks()
         }
+    }
+
+    private func sectionLink(_ title: String, _ destination: Destination) -> some View {
+        Button(title) {
+            withAnimation(reduceMotion ? nil : BWMotion.uiSpring) {
+                position.scrollTo(id: destination, anchor: .top)
+            }
+        }
+        .buttonStyle(.link)
     }
 
     private var readiness: some View {
@@ -472,16 +495,21 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
 
-                if agentClient == .terminal {
-                    terminalSetup
-                } else {
-                    desktopSetup
+                Group {
+                    if agentClient == .terminal {
+                        terminalSetup
+                    } else {
+                        desktopSetup
+                    }
                 }
+                .id(agentClient)
+                .transition(.opacity)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             .padding(20)
         }
+        .animation(reduceMotion ? nil : BWMotion.hoverSpring, value: agentClient)
         .onAppear { model.refreshAgentStatus() }
     }
 
@@ -491,11 +519,26 @@ struct SettingsView: View {
                 Label(model.t(en: "Commands linked in ~/.local/bin", es: "Comandos enlazados en ~/.local/bin"),
                       systemImage: "checkmark.circle")
                     .font(.headline)
-                Text(model.t(
-                    en: "Try blackwine --version in Terminal. If the command isn’t found, add ~/.local/bin to your PATH.",
-                    es: "Probá blackwine --version en Terminal. Si no encuentra el comando, agregá ~/.local/bin a tu PATH."
-                ))
-                .textSelection(.enabled)
+                Text(model.t(en: "Check the version in Terminal.", es: "Comprobá la versión en Terminal."))
+                HStack {
+                    let command = "blackwine --version"
+                    Text(command).font(.body.monospaced()).textSelection(.enabled)
+                    Spacer()
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        if NSPasteboard.general.setString(command, forType: .string) {
+                            model.showToast(model.t(en: "Command copied", es: "Comando copiado"))
+                        } else {
+                            model.showToast(model.t(en: "Couldn’t copy the command", es: "No se pudo copiar el comando"))
+                        }
+                    } label: {
+                        Label(model.t(en: "Copy", es: "Copiar"), systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(BWPressButtonStyle(variant: .secondary))
+                }
+                Text(model.t(en: "If Terminal can’t find the command, add ~/.local/bin to your PATH.",
+                             es: "Si Terminal no encuentra el comando, agregá ~/.local/bin a tu PATH."))
+                    .textSelection(.enabled)
             } else {
                 Text(model.t(
                     en: "Add blackwine and blackwinectl to ~/.local/bin without an administrator password.",
@@ -524,6 +567,9 @@ struct SettingsView: View {
                 systemImage: model.settings.mcpAllowWrites ? "pencil" : "eye"
             )
             .font(.headline)
+            .foregroundStyle(model.settings.mcpAllowWrites ? BWTheme.warnAmber : Color.primary)
+            .contentTransition(.symbolEffect(.replace))
+            .animation(reduceMotion ? nil : BWMotion.hoverSpring, value: model.settings.mcpAllowWrites)
             Text(model.t(
                 en: "Connected clients can read your library, sessions, logs and shared notes.",
                 es: "Los clientes conectados pueden leer tu biblioteca, sesiones, registros y notas compartidas."
