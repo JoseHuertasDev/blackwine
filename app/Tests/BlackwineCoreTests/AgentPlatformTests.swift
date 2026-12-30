@@ -2,6 +2,7 @@
 
 import BlackwineCore
 import Foundation
+import MachO
 import Testing
 
 @Suite("Agent Platform (Grounding, Coordination, Sessions, Memory, CLI & MCP Proxy)")
@@ -49,7 +50,13 @@ struct AgentPlatformTests {
         try fm.createDirectory(at: winDir, withIntermediateDirectories: true)
 
         let wineBin = binDir.appendingPathComponent("wine")
-        try Data("#!/bin/sh\necho wine-12.0\n".utf8).write(to: wineBin)
+        // Dry runs inspect the loader without executing it. A script would be
+        // rejected and discovery could silently fall back to an installed runtime.
+        var header = mach_header_64()
+        header.magic = MH_MAGIC_64
+        header.cputype = CPU_TYPE_ARM64
+        header.filetype = UInt32(MH_EXECUTE)
+        try withUnsafeBytes(of: header) { try Data($0).write(to: wineBin) }
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wineBin.path)
 
         // Put a sample core DLL in runtime to verify dry-run does NOT copy it into prefix.
@@ -573,7 +580,9 @@ struct AgentPlatformTests {
         try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: cacheDir, withIntermediateDirectories: true)
 
-        func runCLI(_ args: [String], data: URL = dataDir, cwd: URL = rootDir) throws -> (status: Int32, raw: String, json: [String: Any]) {
+        func runCLI(
+            _ args: [String], data: URL = dataDir, cwd: URL = rootDir, runtimeRoot: URL? = nil
+        ) throws -> (status: Int32, raw: String, json: [String: Any]) {
             let p = Process()
             p.executableURL = cliURL
             p.arguments = args
@@ -581,13 +590,14 @@ struct AgentPlatformTests {
             var env = ProcessInfo.processInfo.environment
             env["BLACKWINE_DATA_DIR"] = data.path
             env["BLACKWINE_CACHE_DIR"] = cacheDir.path
+            if let runtimeRoot { env["BLACKWINE_RUNTIME"] = runtimeRoot.path }
             p.environment = env
             let out = Pipe()
             p.standardOutput = out
             p.standardError = Pipe()
             try p.run()
-            p.waitUntilExit()
             let raw = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            p.waitUntilExit()
             let parsed = (try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any]) ?? [:]
             return (p.terminationStatus, raw, parsed)
         }
@@ -732,22 +742,16 @@ struct AgentPlatformTests {
         let dryApp = WindowsApp(name: "DryApp", kind: .game, folder: rootDir, executableRelativePath: "valid.exe")
         let dryLib = AppLibrary(fileURL: dryDataDir.appendingPathComponent("library.json"))
         try dryLib.add(dryApp)
-        let beforeEntries = Set((try? FileManager.default.subpathsOfDirectory(atPath: dryDataDir.path)) ?? [])
-        let dryProc = Process()
-        dryProc.executableURL = cliURL
-        dryProc.arguments = ["launch", dryApp.id.uuidString, "--dry-run", "--json"]
-        var dryEnv = ProcessInfo.processInfo.environment
-        dryEnv["BLACKWINE_DATA_DIR"] = dryDataDir.path
-        dryEnv["BLACKWINE_CACHE_DIR"] = cacheDir.path
-        dryEnv["BLACKWINE_RUNTIME"] = fakeRuntimeRoot.path
-        dryProc.environment = dryEnv
-        let dryOut = Pipe()
-        dryProc.standardOutput = dryOut
-        dryProc.standardError = Pipe()
-        try dryProc.run()
-        dryProc.waitUntilExit()
-        #expect(dryProc.terminationStatus == 0)
-        let afterEntries = Set((try? FileManager.default.subpathsOfDirectory(atPath: dryDataDir.path)) ?? [])
+        let beforeEntries = Set(try FileManager.default.subpathsOfDirectory(atPath: dryDataDir.path))
+        let dryRun = try runCLI(
+            ["launch", dryApp.id.uuidString, "--dry-run", "--json"],
+            data: dryDataDir, runtimeRoot: fakeRuntimeRoot
+        )
+        #expect(dryRun.status == 0)
+        let plan = try #require(dryRun.json["data"] as? [String: Any])
+        #expect(plan["dryRun"] as? Bool == true)
+        #expect(plan["runtimeRoot"] as? String == fakeRuntimeRoot.path)
+        let afterEntries = Set(try FileManager.default.subpathsOfDirectory(atPath: dryDataDir.path))
         #expect(afterEntries == beforeEntries)
         #expect(!FileManager.default.fileExists(atPath: dryDataDir.appendingPathComponent("bin/xdg-open").path))
 
