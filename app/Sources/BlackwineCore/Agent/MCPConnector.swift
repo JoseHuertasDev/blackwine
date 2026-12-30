@@ -9,7 +9,10 @@ public enum MCPConnector {
     public static func codexEntry(in text: String) -> Entry {
         let section = #"(?m)^\h*\[\h*["']?mcp_servers["']?\h*\.\h*["']?blackwine["']?\h*(?:\]|\.)"#
         if text.range(of: section, options: .regularExpression) != nil { return .present }
-        return text.contains("blackwine") ? .unknown : .absent
+        let ambiguous = text.split(whereSeparator: \.isNewline).contains {
+            $0.contains("mcp_servers") && $0.contains("blackwine")
+        }
+        return ambiguous ? .unknown : .absent
     }
 
     public static func cursorEntry(in text: String) -> Entry {
@@ -29,6 +32,12 @@ public enum MCPConnector {
         } catch {
             return .unknown
         }
+    }
+
+    public static func codexCommand(binary: String) -> String {
+        let path = binary.replacingOccurrences(of: "'", with: "'\\''")
+        // The shell may use a different CODEX_HOME from the app. Recheck before adding.
+        return "codex mcp get blackwine >/dev/null 2>&1 || codex mcp add blackwine -- '\(path)'"
     }
 
     public static func codexTOML(binary: String) throws -> String {

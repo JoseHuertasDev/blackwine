@@ -24,6 +24,7 @@ struct MCPConnectorTests {
         #expect(MCPConnector.codexEntry(in: "[mcp_servers.'blackwine']\nenabled = false") == .present)
         #expect(MCPConnector.codexEntry(in: "# [mcp_servers.blackwine]") == .unknown)
         #expect(MCPConnector.codexEntry(in: "[mcp_servers.another]") == .absent)
+        #expect(MCPConnector.codexEntry(in: "[projects.'/dev/blackwine']") == .absent)
     }
 
     @Test("Cursor install links carry one stdio configuration without permission overrides")

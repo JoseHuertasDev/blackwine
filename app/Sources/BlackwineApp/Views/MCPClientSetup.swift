@@ -19,6 +19,12 @@ struct MCPClientSetup: View {
         return home.appendingPathComponent(".codex")
     }
 
+    private var useCodexCommand: Bool {
+        guard client == .codex, entry == .absent else { return false }
+        let paths = [home.appendingPathComponent(".local/bin/codex").path, "/opt/homebrew/bin/codex", "/usr/local/bin/codex"]
+        return paths.contains { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             if let date = lastReply {
@@ -102,9 +108,9 @@ struct MCPClientSetup: View {
                 return model.t(en: "BlackWine is listed in config.toml. Restart Codex if you just added it.",
                                es: "BlackWine figura en config.toml. Si recién lo agregaste, reiniciá Codex.")
             }
-            if entry == .unknown {
-                return model.t(en: "Check config.toml before adding BlackWine. Keep just one entry.",
-                               es: "Revisá config.toml antes de agregar BlackWine. Dejá una sola entrada.")
+            if useCodexCommand {
+                return model.t(en: "Paste the command in Terminal, then restart Codex.",
+                               es: "Pegá el comando en Terminal y volvé a abrir Codex.")
             }
             let file = (codexHome.appendingPathComponent("config.toml").path as NSString).abbreviatingWithTildeInPath
             return model.t(
@@ -137,7 +143,9 @@ struct MCPClientSetup: View {
 
     private var actionTitle: String {
         switch client {
-        case .codex: return model.t(en: "Copy TOML", es: "Copiar TOML")
+        case .codex:
+            return useCodexCommand ? model.t(en: "Copy command", es: "Copiar comando")
+                : model.t(en: "Copy TOML", es: "Copiar TOML")
         case .cursor: return model.t(en: "Open in Cursor…", es: "Abrir en Cursor…")
         case .claude: return model.t(en: "Open in Claude…", es: "Abrir en Claude…")
         case .other: return model.t(en: "Copy JSON", es: "Copiar JSON")
@@ -158,6 +166,12 @@ struct MCPClientSetup: View {
         }
         switch client {
         case .codex:
+            if useCodexCommand {
+                if copy(MCPConnector.codexCommand(binary: binary)) {
+                    model.showToast(model.t(en: "Command copied", es: "Comando copiado"))
+                }
+                return
+            }
             guard let text = try? MCPConnector.codexTOML(binary: binary), copy(text) else { return }
             model.showToast(model.t(en: "TOML copied", es: "TOML copiado"))
         case .cursor:
