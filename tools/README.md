@@ -38,6 +38,6 @@ Utilidades de verificación del repositorio. Los scripts de bootstrap, compilaci
 
 | Script | Para qué |
 |---|---|
-| `scripts/signoff.sh` | Punto de entrada que invoca `tools/signoff/signoff.py`: ejecuta la suite local (`cleanroom`, `docs`, `scripts`, `telemetry`, `swift`) y publica el commit status `signoff` en GitHub vía `gh api` (compatible con `basecamp/gh-signoff`). |
+| `scripts/signoff.sh` | Punto de entrada que invoca `tools/signoff/signoff.py`: ejecuta la suite local (`cleanroom`, `docs`, `scripts`, `telemetry`, `swift`) y publica el commit status `signoff` en GitHub vía `gh api` (compatible con `basecamp/gh-signoff`). Uso obligatorio para agentes en PRs documentado en [AGENTS.md](../AGENTS.md). |
 | `tools/signoff/signoff.py` | CLI de CI local y signoff (`sign`, `run`, `status`, `fail`, `protection show\|apply`). Exige árbol limpio y commit pusheado antes de firmar; soporta `--push`, `--strict-sources` y `--dry-run`. |
 | `tools/signoff/test_signoff.py` | Suite `unittest` para `tools/signoff/signoff.py`. |
