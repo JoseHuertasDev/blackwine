@@ -64,13 +64,19 @@ public struct MullionMetricsSnapshot: Codable, Equatable, Sendable {
 
 public enum PrefixResourceSampler {
     public static func currentResidentBytes(inPrefix prefixPath: String) -> UInt64 {
-        let processes = PrefixProcessInspector.processes(inPrefix: prefixPath)
-        guard !processes.isEmpty else { return 0 }
+        currentResidentBytes(for: PrefixProcessInspector.processes(inPrefix: prefixPath))
+    }
+
+    public static func currentResidentBytes(for processes: [WinePrefixProcess]) -> UInt64 {
+        currentResidentBytes(forPIDs: processes.lazy.map(\.pid))
+    }
+
+    public static func currentResidentBytes<S: Sequence>(forPIDs pids: S) -> UInt64 where S.Element == Int32 {
         let expectedSize = Int32(MemoryLayout<proc_taskinfo>.size)
         var total: UInt64 = 0
-        for proc in processes {
+        for pid in pids where pid > 0 {
             var info = proc_taskinfo()
-            let result = proc_pidinfo(proc.pid, PROC_PIDTASKINFO, 0, &info, expectedSize)
+            let result = proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &info, expectedSize)
             if result == expectedSize {
                 total &+= info.pti_resident_size
             }
